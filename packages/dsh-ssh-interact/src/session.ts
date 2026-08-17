@@ -227,18 +227,24 @@ export class SessionHub {
   async send(
     ref: { alias?: string; sessionId?: string },
     data: string,
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; error?: string }> {
     const session = this.resolveOne(ref)
     if (!session) return { ok: false, error: reconnectHint('session not found') }
     if (session.status === 'closed') return { ok: false, error: reconnectHint('session is closed') }
     session.io.write(data)
     session.lastUsed = this.now()
-    if (isHandshakeStatus(session.status)) await this.advanceLive(session)
-    return { ok: true }
+    try {
+      if (isHandshakeStatus(session.status)) await this.advanceLive(session, signal)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
   }
 
   async read(
     ref: { alias?: string; sessionId?: string },
+    signal?: AbortSignal,
   ): Promise<{ ok: boolean; stdout: string; error?: string }> {
     const session = this.resolveOne(ref)
     if (!session) return { ok: false, stdout: '', error: reconnectHint('session not found') }
@@ -246,8 +252,12 @@ export class SessionHub {
     const stdout = this.cap(session.io.readSince(session.readOffset))
     session.readOffset += stdout.length
     session.lastUsed = this.now()
-    if (isHandshakeStatus(session.status)) await this.advanceLive(session)
-    return { ok: true, stdout }
+    try {
+      if (isHandshakeStatus(session.status)) await this.advanceLive(session, signal)
+      return { ok: true, stdout }
+    } catch (err) {
+      return { ok: false, stdout, error: errorMessage(err) }
+    }
   }
 
   list(): Array<LiveSession & { target?: string }> {
@@ -387,10 +397,10 @@ export class SessionHub {
     throw new Error('handshake timeout')
   }
 
-  private async advanceLive(session: SessionRecord): Promise<void> {
+  private async advanceLive(session: SessionRecord, signal?: AbortSignal): Promise<void> {
     const timeout = session.status === 'awaiting-host' ? this.execTimeoutMs : this.handshakeTimeoutMs
     try {
-      const kind = await this.waitForPrompt(session, session.handshakeConsumed, undefined, timeout)
+      const kind = await this.waitForPrompt(session, session.handshakeConsumed, signal, timeout)
       if (kind === 'shell') {
         session.status = 'ready'
         session.lastUsed = this.now()
@@ -400,7 +410,8 @@ export class SessionHub {
       } else {
         session.status = 'awaiting-sms'
       }
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err
       // keep the live handshake session for another send/read/connect
     }
   }

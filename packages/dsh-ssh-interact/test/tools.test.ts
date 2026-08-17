@@ -281,4 +281,90 @@ describe('createTools', () => {
     expect(again.ok).toBe(true)
     expect(again.stdout).toContain('root')
   })
+
+  it('sshx_send abort during handshake wait fails quickly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const hub = new SessionHub({
+      store,
+      ask: queuedAsk(['123456'], ['1']),
+      openIo: async () => io,
+      waitSliceMs: 10,
+      execTimeoutMs: 5_000,
+    })
+    hubs.push(hub)
+    const tools = createTools(hub, store)
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    const ac = new AbortController()
+    const started = Date.now()
+    const pending = byName.sshx_send!.execute(
+      { alias: 'b1', data: '1\n' },
+      { signal: ac.signal } as ToolRunContext,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    ac.abort()
+    const aborted = (await pending) as { ok: boolean; error?: string }
+    expect(aborted.ok).toBe(false)
+    expect(aborted.error).toMatch(/abort/i)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
+
+  it('sshx_read abort during handshake wait fails quickly', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const hub = new SessionHub({
+      store,
+      ask: queuedAsk(['123456'], ['1']),
+      openIo: async () => io,
+      waitSliceMs: 10,
+      execTimeoutMs: 5_000,
+    })
+    hubs.push(hub)
+    const tools = createTools(hub, store)
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    const ac = new AbortController()
+    const started = Date.now()
+    const pending = byName.sshx_read!.execute(
+      { alias: 'b1' },
+      { signal: ac.signal } as ToolRunContext,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    ac.abort()
+    const aborted = (await pending) as { ok: boolean; error?: string }
+    expect(aborted.ok).toBe(false)
+    expect(aborted.error).toMatch(/abort/i)
+    expect(Date.now() - started).toBeLessThan(1_000)
+  })
 })

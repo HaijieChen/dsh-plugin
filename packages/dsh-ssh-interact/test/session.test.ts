@@ -499,4 +499,70 @@ describe('SessionHub', () => {
     await new Promise((resolve) => setTimeout(resolve, 80))
     expect(hub.list()).toEqual([])
   })
+
+  it('aborting send during handshake wait fails quickly', async () => {
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+      openIo: async () => io,
+      waitSliceMs: 10,
+      execTimeoutMs: 5_000,
+    })
+    const first = await hub.connect('b1')
+    expect(first.status).toBe('awaiting-host')
+
+    const ac = new AbortController()
+    const started = Date.now()
+    const pending = hub.send({ alias: 'b1' }, '1\n', ac.signal)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    ac.abort()
+    const aborted = await pending
+    expect(aborted.ok).toBe(false)
+    expect(aborted.error).toMatch(/abort/i)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(hub.list()[0]?.status).toBe('awaiting-host')
+  })
+
+  it('aborting read during handshake wait fails quickly', async () => {
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+      openIo: async () => io,
+      waitSliceMs: 10,
+      execTimeoutMs: 5_000,
+    })
+    const first = await hub.connect('b1')
+    expect(first.status).toBe('awaiting-host')
+
+    const ac = new AbortController()
+    const started = Date.now()
+    const pending = hub.read({ alias: 'b1' }, ac.signal)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    ac.abort()
+    const aborted = await pending
+    expect(aborted.ok).toBe(false)
+    expect(aborted.error).toMatch(/abort/i)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    expect(hub.list()[0]?.status).toBe('awaiting-host')
+  })
 })

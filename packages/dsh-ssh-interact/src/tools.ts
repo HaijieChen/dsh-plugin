@@ -206,7 +206,7 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
 
   const send = defineTool({
     name: 'sshx_send',
-    description: 'Write raw data to a live session without waiting for a prompt.',
+    description: 'Write raw data to a live session. Handshake send may wait for the next prompt.',
     parameters: {
       alias: { type: 'string', description: 'Bastion alias when it has a single session.' },
       sessionId: { type: 'string', description: 'Exact session id.' },
@@ -225,8 +225,8 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
         return text(value.ok ? 'sent' : `send failed: ${value.error ?? 'unknown error'}`)
       },
     },
-    async execute(args) {
-      return withReconnectHint(await hub.send({ alias: args.alias, sessionId: args.sessionId }, args.data))
+    async execute(args, exec) {
+      return withReconnectHint(await hub.send({ alias: args.alias, sessionId: args.sessionId }, args.data, exec.signal))
     },
   })
 
@@ -252,8 +252,8 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
         return text(value.stdout === '' ? '(no new output)' : value.stdout)
       },
     },
-    async execute(args) {
-      return withReconnectHint(await hub.read({ alias: args.alias, sessionId: args.sessionId }))
+    async execute(args, exec) {
+      return withReconnectHint(await hub.read({ alias: args.alias, sessionId: args.sessionId }, exec.signal))
     },
   })
 

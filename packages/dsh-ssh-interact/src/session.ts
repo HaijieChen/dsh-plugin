@@ -79,7 +79,7 @@ export class SessionHub {
   private readonly ask: AskUser
   private readonly openIo: (
     host: InteractHost,
-    options?: { signal?: AbortSignal; agent?: AskAgent },
+    options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ) => Promise<SessionIo>
   private readonly now: () => number
   private readonly idleMs: number
@@ -96,7 +96,7 @@ export class SessionHub {
   constructor(opts: {
     store: ConfigStore
     ask: AskUser
-    openIo?: (host: InteractHost, options?: { signal?: AbortSignal; agent?: AskAgent }) => Promise<SessionIo>
+    openIo?: (host: InteractHost, options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser }) => Promise<SessionIo>
     now?: () => number
     idleMs?: number
     smsTimeoutMs?: number
@@ -121,7 +121,7 @@ export class SessionHub {
 
   async connect(
     alias: string,
-    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent },
+    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<ConnectResult> {
     const host = this.store.find(alias)
     if (!host) return fail(alias, 'alias not found — use sshx_add')
@@ -295,18 +295,16 @@ export class SessionHub {
 
   private openDefaultIo(
     host: InteractHost,
-    options?: { signal?: AbortSignal; agent?: AskAgent },
+    options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<SessionIo> {
+    const ask = options?.ask ?? this.ask
     return openPtySession(host, {
       signal: options?.signal,
       smsTimeoutMs: this.smsTimeoutMs,
       onKeyboardInteractive: async (prompts, signal) => {
         const answers: string[] = []
         for (const prompt of prompts) {
-          const kind = classifyPrompt(prompt)
-          if (kind === 'sms' || kind === 'sms-retry') {
-            answers.push(await this.ask.sms(prompt, this.smsSignal(signal ?? options?.signal), options?.agent))
-          } else answers.push('')
+          answers.push(await ask.sms(prompt, this.smsSignal(signal ?? options?.signal), options?.agent))
         }
         return answers
       },
@@ -316,8 +314,9 @@ export class SessionHub {
   private async handshake(
     session: SessionRecord,
     host: InteractHost,
-    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent },
+    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<ConnectResult> {
+    const ask = options?.ask ?? this.ask
     let consumed = session.handshakeConsumed
     let smsAttempts = 0
     let nextTimeout = this.handshakeTimeoutMs
@@ -339,7 +338,7 @@ export class SessionHub {
           this.drop(session, 'SMS verification failed')
           return fail(session.alias, 'SMS verification failed', session.sessionId)
         }
-        const code = await this.ask.sms(recent, this.smsSignal(options?.signal), options?.agent)
+        const code = await ask.sms(recent, this.smsSignal(options?.signal), options?.agent)
         consumed = screen.length
         session.handshakeConsumed = consumed
         session.io.write(`${code}\n`)
@@ -370,7 +369,7 @@ export class SessionHub {
           answer = hits[0]!.index
           session.target = hits[0]!.name
         } else {
-          answer = await this.ask.chooseHost(rows, screen, options?.signal, options?.agent)
+          answer = await ask.chooseHost(rows, screen, options?.signal, options?.agent)
           session.target = resolveChosenTarget(rows, answer)
         }
         consumed = screen.length

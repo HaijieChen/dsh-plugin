@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { deleteHost, listHosts, upsertHost, type HostSummary } from './api.ts'
+import {
+  deleteHost,
+  listHosts,
+  liveAnswer,
+  liveClose,
+  liveConnect,
+  liveStatus,
+  upsertHost,
+  type HostSummary,
+  type LiveSnapshot,
+} from './api.ts'
 
 interface FormState {
   alias: string
@@ -41,6 +51,8 @@ export function HostsPanel() {
   const [error, setError] = useState<string | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
   const [busy, setBusy] = useState(false)
+  const [live, setLive] = useState<LiveSnapshot>({ status: 'idle' })
+  const [otp, setOtp] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -52,6 +64,58 @@ export function HostsPanel() {
   }, [])
 
   useEffect(() => { void load() }, [load])
+
+  const refreshLive = useCallback(async () => {
+    try {
+      setLive(await liveStatus())
+    } catch {
+      // ignore poll errors
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshLive()
+    const timer = window.setInterval(() => { void refreshLive() }, 500)
+    return () => { window.clearInterval(timer) }
+  }, [refreshLive])
+
+  const connect = async (alias: string, target?: string): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    setOtp('')
+    try {
+      setLive(await liveConnect(alias, target))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const submitOtp = async (event: FormEvent): Promise<void> => {
+    event.preventDefault()
+    if (otp.trim() === '') return
+    setBusy(true)
+    try {
+      setLive(await liveAnswer(otp.trim()))
+      setOtp('')
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const pickHost = async (value: string): Promise<void> => {
+    setBusy(true)
+    try {
+      setLive(await liveAnswer(value))
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const save = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -90,11 +154,47 @@ export function HostsPanel() {
     <div className="sx_panel">
       <div className="sx_head">
         <h2 className="sx_title">堡垒机</h2>
-        <p className="sx_hint">两阶段交互 SSH。连接仍在聊天里完成（短信 + 选机）。</p>
+        <p className="sx_hint">在这里连接并输入短信验证码，不必走聊天弹窗。</p>
         <span className="sx_spacer" />
         <button type="button" className="sx_primary" onClick={() => { setForm(emptyForm()) }}>添加</button>
       </div>
       {error !== null && <p className="sx_error">{error}</p>}
+      {live.error !== undefined && <p className="sx_error">{live.error}</p>}
+      {live.prompt?.kind === 'sms' && (
+        <form className="sx_otp" onSubmit={(event) => { void submitOtp(event) }}>
+          <p className="sx_otpTitle">输入短信 / OTP 验证码</p>
+          {live.prompt.detail !== '' && <p className="sx_otpHint">{live.prompt.detail}</p>}
+          <input
+            className="sx_otpInput"
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            autoFocus
+            value={otp}
+            onChange={(event) => { setOtp(event.target.value) }}
+            placeholder="••••••"
+          />
+          <div className="sx_formFoot">
+            <button type="button" className="sx_btn" onClick={() => { void liveClose().then(setLive) }}>取消</button>
+            <button type="submit" className="sx_primary" disabled={busy || otp.trim() === ''}>提交</button>
+          </div>
+        </form>
+      )}
+      {live.prompt?.kind === 'host' && (
+        <div className="sx_hosts">
+          <p className="sx_otpTitle">选择主机</p>
+          {(live.prompt.rows ?? []).map((row) => (
+            <button key={row.index} type="button" className="sx_hostBtn" disabled={busy} onClick={() => { void pickHost(row.index) }}>
+              {row.index}. {row.name}{row.ip !== undefined ? `  ${row.ip}` : ''}
+            </button>
+          ))}
+        </div>
+      )}
+      {live.status === 'ready' && (
+        <p className="sx_ready">已连接 {live.alias}{live.target !== undefined ? ` → ${live.target}` : ''}。Agent 可用 sshx_exec。</p>
+      )}
+      {(live.status === 'connecting' || live.status === 'awaiting-sms' || live.status === 'awaiting-host') && live.prompt === undefined && (
+        <p className="sx_hint">正在连接…</p>
+      )}
       {form !== null && (
         <form className="sx_form" onSubmit={(event) => { void save(event) }}>
           <label htmlFor="sx-alias">别名</label>
@@ -143,6 +243,7 @@ export function HostsPanel() {
                 <td>{host.defaultTarget ?? '—'}</td>
                 <td>
                   <div className="sx_actions">
+                    <button type="button" className="sx_primary" disabled={busy} onClick={() => { void connect(host.alias, host.defaultTarget) }}>连接</button>
                     <button type="button" className="sx_btn" onClick={() => { setForm(fromHost(host)) }}>编辑</button>
                     <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
                   </div>

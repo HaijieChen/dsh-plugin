@@ -59,6 +59,30 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
   color: var(--dsw-alias-label-primary);
 }
 .sx_formFoot { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+.sx_otp {
+  max-width: 420px; padding: 20px; border-radius: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base));
+  display: flex; flex-direction: column; gap: 12px;
+}
+.sx_otpTitle { margin: 0; font-size: 15px; font-weight: 600; }
+.sx_otpHint { margin: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; white-space: pre-wrap; max-height: 72px; overflow: auto; }
+.sx_otpInput {
+  font: inherit; font-size: 28px; letter-spacing: 0.35em; text-align: center;
+  padding: 12px 8px; border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
+}
+.sx_hosts { display: flex; flex-direction: column; gap: 8px; max-width: 480px; }
+.sx_hostBtn {
+  appearance: none; font: inherit; text-align: left; cursor: pointer;
+  padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: transparent; color: var(--dsw-alias-label-primary);
+}
+.sx_hostBtn:hover { background: var(--dsw-specific-sidebar-nav-item-hover); }
+.sx_ready { font-size: 13px; color: var(--dsw-alias-state-success-primary, #2f9e44); }
 `
 
 export function ensureCss(): void {

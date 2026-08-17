@@ -24,6 +24,7 @@ function header(req: TrustedRequestLike, name: string): string | undefined {
 }
 
 export const HOSTS_PATH = '/plugins/dsh-ssh-interact/hosts'
+export const LIVE_PATH = '/plugins/dsh-ssh-interact/live'
 
 export interface HostWriteInput {
   host: string

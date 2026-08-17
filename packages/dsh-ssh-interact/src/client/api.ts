@@ -62,3 +62,38 @@ export async function upsertHost(alias: string, input: HostWriteInput): Promise<
 export async function deleteHost(alias: string): Promise<void> {
   await readJson<{ ok: boolean }>(await fetch(`${BASE}/${encodeURIComponent(alias)}`, { method: 'DELETE' }))
 }
+
+export interface LiveSnapshot {
+  alias?: string
+  status: string
+  sessionId?: string
+  target?: string
+  error?: string
+  prompt?: { kind: 'sms' | 'host'; detail: string; rows?: Array<{ index: string; name: string; ip?: string }> }
+}
+
+const LIVE = '/plugins/dsh-ssh-interact/live'
+
+export async function liveStatus(): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(LIVE))
+}
+
+export async function liveConnect(alias: string, target?: string): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(`${LIVE}/connect`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ alias, target }),
+  }))
+}
+
+export async function liveAnswer(value: string): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(`${LIVE}/answer`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ value }),
+  }))
+}
+
+export async function liveClose(): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(`${LIVE}/close`, { method: 'POST' }))
+}

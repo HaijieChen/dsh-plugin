@@ -1,13 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { HOSTS_PATH, parseHostBody, trustedRequest } from './http.ts'
+import { HOSTS_PATH, LIVE_PATH, parseHostBody, trustedRequest } from './http.ts'
+import type { GuiConnect } from './gui-connect.ts'
 import type { ConfigStore } from './store.ts'
 
 const MAX_JSON_BODY_BYTES = 64 * 1024
 
-export function registerHostRoutes(ctx: Context, store: ConfigStore): () => void {
-  return ctx.webServer.register({
+export function registerHostRoutes(ctx: Context, store: ConfigStore, gui: GuiConnect): () => void {
+  const disposeHosts = ctx.webServer.register({
     kind: 'prefix',
     path: HOSTS_PATH,
     handler: async (req, res) => {
@@ -52,6 +53,58 @@ export function registerHostRoutes(ctx: Context, store: ConfigStore): () => void
       }
     },
   })
+
+  const disposeLive = ctx.webServer.register({
+    kind: 'prefix',
+    path: LIVE_PATH,
+    handler: async (req, res) => {
+      if (!trustedRequest(req)) {
+        writeJson(res, 403, { error: 'forbidden' })
+        return
+      }
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const rest = url.pathname === LIVE_PATH ? '' : url.pathname.slice(LIVE_PATH.length + 1)
+      try {
+        if (req.method === 'GET' && rest === '') {
+          writeJson(res, 200, gui.snapshot())
+          return
+        }
+        if (req.method === 'POST' && rest === 'connect') {
+          const body = await readJsonBody(req) as Record<string, unknown>
+          const alias = typeof body.alias === 'string' ? body.alias : ''
+          if (alias === '') {
+            writeJson(res, 400, { error: 'alias is required' })
+            return
+          }
+          const target = typeof body.target === 'string' ? body.target : undefined
+          writeJson(res, 200, gui.start(alias, { target, reset: true }))
+          return
+        }
+        if (req.method === 'POST' && rest === 'answer') {
+          const body = await readJsonBody(req) as Record<string, unknown>
+          const value = typeof body.value === 'string' ? body.value : ''
+          if (value.trim() === '') {
+            writeJson(res, 400, { error: 'value is required' })
+            return
+          }
+          writeJson(res, 200, gui.answer(value))
+          return
+        }
+        if (req.method === 'POST' && rest === 'close') {
+          writeJson(res, 200, gui.close())
+          return
+        }
+        writeJson(res, 405, { error: 'method not allowed' })
+      } catch (error) {
+        writeJson(res, 400, { error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  })
+
+  return () => {
+    disposeHosts()
+    disposeLive()
+  }
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {

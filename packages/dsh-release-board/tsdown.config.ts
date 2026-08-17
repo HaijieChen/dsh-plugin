@@ -27,6 +27,6 @@ export default defineConfig([
     footer: `    return module.exports
   },
 })`,
-    deps: { neverBundle: [/^@deepseek-ai\//, 'react', 'react/jsx-runtime', 'react-dom'] },
+    deps: { neverBundle: [/^@deepseek-ai\//, 'react', 'react/jsx-runtime', 'react-dom', 'react-dom/client'] },
   },
 ])

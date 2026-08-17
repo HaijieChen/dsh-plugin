@@ -4,3 +4,4 @@ lib
 .DS_Store
 .worktrees
 .pnpm-store
+dsh-vault/

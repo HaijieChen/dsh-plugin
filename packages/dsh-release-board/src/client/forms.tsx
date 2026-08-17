@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import type { EnvAction, ItemType } from '../types.ts'
 
 export interface ItemDraft {
@@ -43,11 +43,6 @@ export function ItemForm(props: ItemFormProps) {
   const [draft, setDraft] = useState<ItemDraft>({ ...EMPTY_DRAFT, ...props.initial })
   const [error, setError] = useState<string>()
   const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    setDraft({ ...EMPTY_DRAFT, ...props.initial })
-    setError(undefined)
-  }, [props.initial])
 
   const patch = (partial: Partial<ItemDraft>) => {
     setDraft(current => ({ ...current, ...partial }))

@@ -54,12 +54,12 @@ export function App(props: AppProps) {
 
   const load = useCallback(async (cwd?: string) => {
     const nextWorkspace = cwd ?? props.getWorkspace()
-    setWorkspace(nextWorkspace)
+    setWorkspace((prev) => {
+      if (prev !== nextWorkspace) setFile(undefined)
+      return nextWorkspace
+    })
     setError(undefined)
-    if (!nextWorkspace) {
-      setFile(undefined)
-      return
-    }
+    if (!nextWorkspace) return
     setBusy(true)
     try {
       const snap = await fetchSnapshot(nextWorkspace)
@@ -114,14 +114,14 @@ export function App(props: AppProps) {
 
   const onCreate = async (draft: ItemDraft) => {
     if (!selectedEnvId) return
-    await runWrite(cwd => createItem(toCreateInput(selectedEnvId, draft), cwd))
-    setFormEpoch(value => value + 1)
+    const ok = await runWrite(cwd => createItem(toCreateInput(selectedEnvId, draft), cwd))
+    if (ok) setFormEpoch(value => value + 1)
   }
 
   const onUpdate = async (draft: ItemDraft) => {
     if (!editingId) return
-    await runWrite(cwd => updateItem(editingId, toUpdateInput(draft), cwd))
-    setEditingId(undefined)
+    const ok = await runWrite(cwd => updateItem(editingId, toUpdateInput(draft), cwd))
+    if (ok) setEditingId(undefined)
   }
 
   return (

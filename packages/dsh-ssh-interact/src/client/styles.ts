@@ -61,6 +61,10 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
 .sx_formFoot { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
 .sx_card { padding: 8px 0; display: flex; flex-direction: column; gap: 10px; max-width: 440px; }
+.sx_chatOtp {
+  position: absolute; left: 16px; right: 16px; bottom: 88px; z-index: 80;
+  max-width: 440px; margin: 0 auto;
+}
 .sx_otp {
   max-width: 420px; padding: 20px; border-radius: 16px;
   border: 1px solid var(--dsw-alias-border-l2);

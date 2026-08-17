@@ -1,6 +1,7 @@
 import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
 import type {} from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
+import { mountChatOtp } from './ChatOtp.tsx'
 import { ConnectCard } from './ConnectCard.tsx'
 import { PanelController } from './controller.ts'
 import { mountPanel } from './mount.ts'
@@ -16,6 +17,7 @@ export function apply(ctx: ClientContext): void {
   try {
     disposers.push(mountSidebarEntry(controller))
     disposers.push(mountPanel(controller))
+    disposers.push(mountChatOtp())
   } catch (error) {
     console.warn('[dsh-ssh-interact] mount failed:', error)
   }

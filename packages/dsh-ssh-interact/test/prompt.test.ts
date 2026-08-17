@@ -34,6 +34,11 @@ describe('classifyPrompt', () => {
     expect(classifyPrompt('OTP: ****\n[1] test-enapi  115.227.41.21\nPlease select the host:')).toBe('menu')
   })
 
+  it('treats a tall leftover-OTP screen as a menu', () => {
+    const lines = ['OTP: accepted', ...Array.from({ length: 10 }, (_, i) => `host item ${i}`)]
+    expect(classifyPrompt(lines.join('\n'))).toBe('menu')
+  })
+
   it('classifies Please choose / 请输入序号 as menu', () => {
     expect(classifyPrompt('Please choose a host:\n1) web 10.0.0.2')).toBe('menu')
     expect(classifyPrompt('请输入序号:')).toBe('menu')
@@ -56,6 +61,12 @@ describe('parseHostMenu', () => {
     expect(parseHostMenu('1) hostname 192.168.0.1\n1. hostname')).toEqual([
       { index: '1', name: 'hostname', ip: '192.168.0.1' },
       { index: '1', name: 'hostname' },
+    ])
+  })
+
+  it('parses spaced brackets and parenthesized IPs', () => {
+    expect(parseHostMenu('[  1] app-test32.1  (10.20.32.1)')).toEqual([
+      { index: '1', name: 'app-test32.1', ip: '10.20.32.1' },
     ])
   })
 })

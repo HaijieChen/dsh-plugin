@@ -3,6 +3,7 @@ import {
   classifyPrompt,
   detectShellPrompt,
   matchHostTarget,
+  nonEmptyLineCount,
   parseHostMenu,
   type HostMenuRow,
 } from './prompt.ts'
@@ -173,10 +174,15 @@ export class SessionHub {
       this.watchRemoteClose(session)
       const initial = io.readSince(0)
       const initialKind = classifyPrompt(initial)
-      if (kiAsked.value && (initialKind === 'sms' || initialKind === 'sms-retry') && parseHostMenu(initial).length === 0) {
+      if (
+        kiAsked.value
+        && (initialKind === 'sms' || initialKind === 'sms-retry')
+        && parseHostMenu(initial).length === 0
+        && nonEmptyLineCount(initial) < 8
+      ) {
         session.handshakeConsumed = initial.length
       }
-      return await this.handshake(session, host, options)
+      return await this.handshake(session, host, { ...options, postAuth: kiAsked.value })
     } catch (err) {
       const message = errorMessage(err)
       if (session) this.drop(session, message)
@@ -321,18 +327,31 @@ export class SessionHub {
   private async handshake(
     session: SessionRecord,
     host: InteractHost,
-    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
+    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser; postAuth?: boolean },
   ): Promise<ConnectResult> {
     const ask = options?.ask ?? this.ask
     let consumed = session.handshakeConsumed
     let smsAttempts = 0
-    let nextTimeout = this.handshakeTimeoutMs
+    let nextTimeout = options?.postAuth === true ? this.execTimeoutMs : this.handshakeTimeoutMs
 
     while (true) {
       let kind: 'sms' | 'sms-retry' | 'menu' | 'shell'
       try {
         kind = await this.waitForPrompt(session, consumed, options?.signal, nextTimeout)
       } catch (err) {
+        const screen = session.io.readSince(0)
+        if (screen.trim() !== '') {
+          session.status = 'awaiting-host'
+          session.lastError = errorMessage(err)
+          return {
+            ok: false,
+            sessionId: session.sessionId,
+            alias: session.alias,
+            status: 'awaiting-host',
+            error: errorMessage(err),
+            screen,
+          }
+        }
         return this.failLive(session, errorMessage(err))
       }
       nextTimeout = this.handshakeTimeoutMs

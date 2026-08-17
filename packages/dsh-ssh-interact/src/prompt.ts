@@ -11,7 +11,7 @@ const SMS_ERROR_RE = /验证码错误|incorrect code|invalid code|验证失败|o
 const MENU_HINT_RE = /请选择|select host|主机列表|input the (host )?number|资产列表|主机编号|please (select|choose)|choose a host|请输入序号|请输入编号/i
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
 const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/
-const MENU_LINE_RE = /^\s*\[?(\d+)\]?[.):]?\s+(\S+)(?:\s+(\d{1,3}(?:\.\d{1,3}){3}))?/
+const MENU_LINE_RE = /^\s*\[?\s*(\d+)\s*\]?[.):、]?\s+(\S+)(?:\s+\(?(\d{1,3}(?:\.\d{1,3}){3})\)?)?/
 const DIGITS_RE = /^\d+$/
 
 export function looksLikeSmsError(text: string): boolean {
@@ -20,7 +20,7 @@ export function looksLikeSmsError(text: string): boolean {
 
 export function parseHostMenu(text: string): HostMenuRow[] {
   const rows: HostMenuRow[] = []
-  for (const line of text.split(/\r?\n/)) {
+  for (const line of text.replace(ANSI_RE, '').split(/\r?\n/)) {
     const match = MENU_LINE_RE.exec(line)
     if (!match) continue
     const row: HostMenuRow = { index: match[1]!, name: match[2]! }
@@ -28,6 +28,14 @@ export function parseHostMenu(text: string): HostMenuRow[] {
     rows.push(row)
   }
   return rows
+}
+
+export function nonEmptyLineCount(text: string): number {
+  let count = 0
+  for (const line of text.replace(ANSI_RE, '').split(/\r?\n/)) {
+    if (line.trim() !== '') count++
+  }
+  return count
 }
 
 export function matchHostTarget(rows: HostMenuRow[], target: string): HostMenuRow[] {
@@ -50,11 +58,12 @@ export function detectShellPrompt(text: string): boolean {
 
 export function classifyPrompt(text: string): PromptKind {
   if (looksLikeSmsError(text)) return 'sms-retry'
-  // Leftover OTP/SMS banner often stays on screen after the code is accepted.
-  // If a host list is already visible, that is the current prompt.
   if (parseHostMenu(text).length >= 1) return 'menu'
-  if (SMS_RE.test(text)) return 'sms'
-  if (MENU_HINT_RE.test(text)) return 'menu'
+  const fat = nonEmptyLineCount(text) >= 8
+  // A short OTP banner is SMS. A tall post-login screen is the host menu,
+  // even if leftover "OTP" text is still in the buffer.
+  if (SMS_RE.test(text) && !fat) return 'sms'
+  if (MENU_HINT_RE.test(text) || fat) return 'menu'
   if (detectShellPrompt(text)) return 'shell'
   return 'unknown'
 }

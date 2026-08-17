@@ -95,6 +95,23 @@ describe('SessionHub', () => {
     expect(ask.hostCalls).toBe(1)
   })
 
+  it('keeps the session on handshake timeout when the screen is not empty', async () => {
+    const io: SessionIo = {
+      write() {},
+      readSince() { return 'welcome to bastion' },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+      handshakeTimeoutMs: 80,
+      openIo: async () => io,
+    })
+    const result = await hub.connect('b1')
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result.screen).toContain('welcome to bastion')
+    expect(hub.list()).toHaveLength(1)
+  })
+
   it('connect with unique IP target asks SMS only and auto-selects', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)

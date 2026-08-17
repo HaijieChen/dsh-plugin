@@ -28,7 +28,7 @@ export const HOSTS_PATH = '/plugins/dsh-ssh-interact/hosts'
 export interface HostWriteInput {
   host: string
   user: string
-  keyPath: string
+  keyPath?: string
   port?: number
   passphrase?: string
   defaultTarget?: string
@@ -39,12 +39,12 @@ export function parseHostBody(body: unknown): HostWriteInput | string {
   const value = body as Record<string, unknown>
   if (typeof value.host !== 'string' || value.host.trim() === '') return 'host is required'
   if (typeof value.user !== 'string' || value.user.trim() === '') return 'user is required'
-  if (typeof value.keyPath !== 'string' || value.keyPath.trim() === '') return 'keyPath is required'
+  if (value.keyPath !== undefined && typeof value.keyPath !== 'string') return 'keyPath must be a string'
   const input: HostWriteInput = {
     host: value.host.trim(),
     user: value.user.trim(),
-    keyPath: value.keyPath.trim(),
   }
+  if (typeof value.keyPath === 'string') input.keyPath = value.keyPath.trim()
   if (value.port !== undefined) {
     if (typeof value.port !== 'number' || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) {
       return 'port must be an integer in 1..65535'

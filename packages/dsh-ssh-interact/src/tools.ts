@@ -71,12 +71,12 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
 
   const add = defineTool({
     name: 'sshx_add',
-    description: 'Add or update a bastion host (alias, host, user, keyPath; optional port, passphrase, defaultTarget).',
+    description: 'Add or update a bastion host (alias, host, user; optional keyPath, port, passphrase, defaultTarget). Omit keyPath to use ssh-agent and default ~/.ssh identities.',
     parameters: {
       alias: { type: 'string', required: true, description: 'Stable alias used by sshx_connect / sshx_exec.' },
       host: { type: 'string', required: true, description: 'Bastion hostname or IP.' },
       user: { type: 'string', required: true, description: 'SSH user.' },
-      keyPath: { type: 'string', required: true, description: 'Private key path. File must exist at sshx_connect time.' },
+      keyPath: { type: 'string', description: 'Optional private key path. Omit to use ssh-agent / default identities like the terminal ssh command.' },
       port: { type: 'integer', description: 'SSH port (default 60022).' },
       passphrase: { type: 'string', description: 'Passphrase for an encrypted private key. Never rendered.' },
       defaultTarget: { type: 'string', description: 'Default menu target (hostname or IP) when connect omits target.' },

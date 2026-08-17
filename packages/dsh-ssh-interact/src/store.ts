@@ -38,7 +38,7 @@ export class ConfigStore {
     alias: string
     host: string
     user: string
-    keyPath: string
+    keyPath?: string
     port?: number
     passphrase?: string
     defaultTarget?: string
@@ -55,10 +55,11 @@ export class ConfigStore {
       host: input.host,
       port: input.port ?? DEFAULT_PORT,
       user: input.user,
-      keyPath: input.keyPath,
       createdAt: existing?.createdAt ?? ts,
       updatedAt: ts,
     }
+    const keyPath = input.keyPath !== undefined ? input.keyPath.trim() : existing?.keyPath
+    if (keyPath !== undefined && keyPath !== '') entry.keyPath = keyPath
     const passphrase = input.passphrase !== undefined ? input.passphrase : existing?.passphrase
     if (passphrase !== undefined && passphrase !== '') entry.passphrase = passphrase
     const defaultTarget = input.defaultTarget !== undefined ? input.defaultTarget : existing?.defaultTarget
@@ -93,7 +94,7 @@ export class ConfigStore {
     const summary = this.summarize(entry)
     return {
       ...summary,
-      keyPath: entry.keyPath,
+      keyPath: entry.keyPath ?? '',
       hasPassphrase: entry.passphrase !== undefined && entry.passphrase !== '',
     }
   }
@@ -122,7 +123,7 @@ export class ConfigStore {
       host: entry.host,
       port: entry.port,
       user: entry.user,
-      keyReady: existsSync(expandHome(entry.keyPath)),
+      keyReady: entry.keyPath === undefined || entry.keyPath === '' || existsSync(expandHome(entry.keyPath)),
       createdAt: entry.createdAt,
       updatedAt: entry.updatedAt,
     }

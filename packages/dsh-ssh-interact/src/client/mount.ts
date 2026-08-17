@@ -17,6 +17,7 @@ export function mountPanel(controller: PanelController): () => void {
   ensureCss()
   let root: Root | undefined
   let container: HTMLDivElement | undefined
+  let applying = false
 
   const ensure = (): void => {
     if (container !== undefined) {
@@ -40,16 +41,22 @@ export function mountPanel(controller: PanelController): () => void {
 
   const applyActive = (): void => {
     if (controller.getSnapshot().panelOpen) {
+      applying = true
       document.documentElement.removeAttribute('data-dsh-ssh-active')
       document.documentElement.removeAttribute('data-dsh-taskboard-active')
+      document.documentElement.removeAttribute('data-dsh-vault-active')
       document.documentElement.setAttribute(ACTIVE, '')
+      document.dispatchEvent(new CustomEvent(ACTIVATE_EVENT, { detail: 'taskboard' }))
+      document.dispatchEvent(new CustomEvent(ACTIVATE_EVENT, { detail: 'ssh' }))
       document.dispatchEvent(new CustomEvent(ACTIVATE_EVENT, { detail: PANEL_NAME }))
+      applying = false
     } else {
       document.documentElement.removeAttribute(ACTIVE)
     }
   }
 
   const onOtherActivate = (event: Event): void => {
+    if (applying) return
     const detail = (event as CustomEvent).detail
     if (detail !== PANEL_NAME && controller.getSnapshot().panelOpen) controller.close()
   }
@@ -59,7 +66,7 @@ export function mountPanel(controller: PanelController): () => void {
     const target = event.target as HTMLElement | null
     if (target === null) return
     if (target.closest('[data-dsh-sshx-entry]')) return
-    if (target.closest('[class*="sessionRow"], [class*="projectRow"], [class*="newSession"], [data-dsh-ssh-entry], [data-dsh-taskboard-entry]')) {
+    if (target.closest('[class*="sessionRow"], [class*="projectRow"], [class*="newSession"], [data-dsh-ssh-entry], [data-dsh-taskboard-entry], [data-dsh-vault-entry]')) {
       controller.close()
     }
   }

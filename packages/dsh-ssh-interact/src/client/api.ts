@@ -14,7 +14,7 @@ export interface HostSummary {
 export interface HostWriteInput {
   host: string
   user: string
-  keyPath: string
+  keyPath?: string
   port?: number
   passphrase?: string
   defaultTarget?: string

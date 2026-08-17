@@ -88,6 +88,15 @@ describe('ConfigStore', () => {
     expect(cleared?.defaultTarget).toBeUndefined()
   })
 
+  it('allows omitting keyPath and reports keyReady', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const store = new ConfigStore(join(dir, 'dsh-ssh-interact.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const entry = store.find('b1')
+    expect(entry?.keyPath).toBeUndefined()
+    expect(store.summarize(entry!).keyReady).toBe(true)
+  })
+
   it('removes a host and describe() never includes the passphrase', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
     const store = new ConfigStore(join(dir, 'dsh-ssh-interact.json'), () => 1)

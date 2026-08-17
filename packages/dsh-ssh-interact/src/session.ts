@@ -129,8 +129,10 @@ export class SessionHub {
 
     if (this.locks.has(alias)) return fail(alias, 'alias is busy')
 
-    const keyPath = expandHome(host.keyPath)
-    if (!existsSync(keyPath)) return fail(alias, `private key not found: ${keyPath}`)
+    if (host.keyPath !== undefined && host.keyPath !== '') {
+      const keyPath = expandHome(host.keyPath)
+      if (!existsSync(keyPath)) return fail(alias, `private key not found: ${keyPath}`)
+    }
 
     if (options?.reset) this.close({ alias })
 

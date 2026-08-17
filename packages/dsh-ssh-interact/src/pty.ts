@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import type { Client as SshClient, ConnectConfig, Prompt } from 'ssh2'
 import { classifyPrompt } from './prompt.ts'
@@ -13,6 +13,16 @@ const { Client } = createRequire(import.meta.url)('ssh2') as {
 const DEFAULT_READY_TIMEOUT_MS = 15_000
 const DEFAULT_SMS_TIMEOUT_MS = 180_000
 
+const DEFAULT_IDENTITIES = ['~/.ssh/id_ed25519', '~/.ssh/id_rsa', '~/.ssh/id_ecdsa', '~/.ssh/id_dsa']
+
+function firstExistingIdentity(): string | undefined {
+  for (const candidate of DEFAULT_IDENTITIES) {
+    const path = expandHome(candidate)
+    if (existsSync(path)) return path
+  }
+  return undefined
+}
+
 function buildConnectConfig(
   host: InteractHost,
   readyTimeout = DEFAULT_READY_TIMEOUT_MS,
@@ -21,12 +31,19 @@ function buildConnectConfig(
     host: host.host,
     port: host.port,
     username: host.user,
-    privateKey: readFileSync(expandHome(host.keyPath)),
     readyTimeout,
     keepaliveInterval: 15_000,
     tryKeyboard: true,
   }
-  if (host.passphrase !== undefined) config.passphrase = host.passphrase
+  const agent = process.env.SSH_AUTH_SOCK
+  if (agent !== undefined && agent !== '') config.agent = agent
+  if (host.keyPath !== undefined && host.keyPath !== '') {
+    config.privateKey = readFileSync(expandHome(host.keyPath))
+    if (host.passphrase !== undefined) config.passphrase = host.passphrase
+  } else {
+    const fallback = firstExistingIdentity()
+    if (fallback !== undefined) config.privateKey = readFileSync(fallback)
+  }
   return config
 }
 

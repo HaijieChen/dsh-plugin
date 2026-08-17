@@ -5,7 +5,7 @@ export interface InteractHost {
   host: string
   port: number
   user: string
-  keyPath: string
+  keyPath?: string
   passphrase?: string
   defaultTarget?: string
   createdAt: number

@@ -106,7 +106,7 @@ export function HostsPanel() {
           <label htmlFor="sx-user">用户</label>
           <input id="sx-user" required value={form.user} onChange={(event) => { setForm({ ...form, user: event.target.value }) }} />
           <label htmlFor="sx-key">密钥路径</label>
-          <input id="sx-key" required value={form.keyPath} onChange={(event) => { setForm({ ...form, keyPath: event.target.value }) }} />
+          <input id="sx-key" placeholder="可选；不填则用 ssh-agent / ~/.ssh 默认钥" value={form.keyPath} onChange={(event) => { setForm({ ...form, keyPath: event.target.value }) }} />
           <label htmlFor="sx-pass">密钥口令</label>
           <input id="sx-pass" type="password" placeholder={form.editing ? '留空则保留原口令' : '可选'} value={form.passphrase} onChange={(event) => { setForm({ ...form, passphrase: event.target.value }) }} />
           <label htmlFor="sx-target">默认目标</label>
@@ -137,7 +137,9 @@ export function HostsPanel() {
                 <td>{host.alias}</td>
                 <td>{host.host}:{host.port}</td>
                 <td>{host.user}</td>
-                <td className={host.keyReady ? 'sx_ok' : 'sx_bad'}>{host.keyReady ? '就绪' : '缺失'}</td>
+                <td className={host.keyPath === '' || host.keyReady ? 'sx_ok' : 'sx_bad'}>
+                  {host.keyPath === '' ? '默认/agent' : host.keyReady ? '就绪' : '缺失'}
+                </td>
                 <td>{host.defaultTarget ?? '—'}</td>
                 <td>
                   <div className="sx_actions">

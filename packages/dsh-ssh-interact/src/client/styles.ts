@@ -9,11 +9,11 @@ const css = `
   background: var(--dsw-alias-bg-base);
 }
 
-html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-active]) [data-dsh-sshx-view] {
+html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-active]):not([data-dsh-vault-active]) [data-dsh-sshx-view] {
   display: block;
 }
-html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-active]) [data-pane='conversation'] > :not([data-dsh-sshx-view]),
-html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-active]) [class*='centerCol'] > :not([data-dsh-sshx-view]) {
+html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-active]):not([data-dsh-vault-active]) [data-pane='conversation'] > :not([data-dsh-sshx-view]),
+html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-active]):not([data-dsh-vault-active]) [class*='centerCol'] > :not([data-dsh-sshx-view]) {
   display: none !important;
 }
 

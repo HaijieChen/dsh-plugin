@@ -1,0 +1,57 @@
+export interface HostMenuRow {
+  index: string
+  name: string
+  ip?: string
+}
+
+export type PromptKind = 'sms' | 'sms-retry' | 'menu' | 'shell' | 'unknown'
+
+const SMS_RE = /验证码|verification code|\bsms\b/i
+const SMS_ERROR_RE = /验证码错误|incorrect code|invalid code|验证失败/i
+const MENU_HINT_RE = /请选择|select host|主机列表/i
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
+const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/
+const MENU_LINE_RE = /^\s*\[?(\d+)\]?[.):]?\s+(\S+)(?:\s+(\d{1,3}(?:\.\d{1,3}){3}))?/
+const DIGITS_RE = /^\d+$/
+
+export function looksLikeSmsError(text: string): boolean {
+  return SMS_ERROR_RE.test(text)
+}
+
+export function parseHostMenu(text: string): HostMenuRow[] {
+  const rows: HostMenuRow[] = []
+  for (const line of text.split(/\r?\n/)) {
+    const match = MENU_LINE_RE.exec(line)
+    if (!match) continue
+    const row: HostMenuRow = { index: match[1]!, name: match[2]! }
+    if (match[3] !== undefined) row.ip = match[3]
+    rows.push(row)
+  }
+  return rows
+}
+
+export function matchHostTarget(rows: HostMenuRow[], target: string): HostMenuRow[] {
+  const needle = target.trim().toLowerCase()
+  if (DIGITS_RE.test(needle)) return []
+  return rows.filter((row) => {
+    if (row.name.toLowerCase().includes(needle)) return true
+    return row.ip !== undefined && row.ip.toLowerCase().includes(needle)
+  })
+}
+
+export function detectShellPrompt(text: string): boolean {
+  const stripped = text.replace(ANSI_RE, '')
+  let last = ''
+  for (const line of stripped.split(/\r?\n/)) {
+    if (line.trim() !== '') last = line
+  }
+  return SHELL_RE.test(last)
+}
+
+export function classifyPrompt(text: string): PromptKind {
+  if (looksLikeSmsError(text)) return 'sms-retry'
+  if (SMS_RE.test(text)) return 'sms'
+  if (parseHostMenu(text).length >= 1 || MENU_HINT_RE.test(text)) return 'menu'
+  if (detectShellPrompt(text)) return 'shell'
+  return 'unknown'
+}

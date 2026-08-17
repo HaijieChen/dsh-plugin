@@ -1,0 +1,576 @@
+import { existsSync } from 'node:fs'
+import {
+  classifyPrompt,
+  detectShellPrompt,
+  matchHostTarget,
+  parseHostMenu,
+  type HostMenuRow,
+} from './prompt.ts'
+import { openPtySession } from './pty.ts'
+import { expandHome, type ConfigStore } from './store.ts'
+import type { InteractHost, SessionStatus } from './types.ts'
+
+export interface AskUser {
+  sms(detail: string, signal?: AbortSignal): Promise<string>
+  chooseHost(rows: HostMenuRow[], screen: string, signal?: AbortSignal): Promise<string>
+}
+
+export interface SessionIo {
+  write(data: string): void
+  readSince(offset: number): string
+  close(): void
+  onClose?(handler: () => void): void
+}
+
+export interface LiveSession {
+  sessionId: string
+  alias: string
+  status: SessionStatus
+  target?: string
+  lastError?: string
+}
+
+export interface ConnectResult {
+  ok: boolean
+  sessionId?: string
+  alias: string
+  target?: string
+  status: SessionStatus
+  error?: string
+  screen?: string
+}
+
+export interface ExecResult {
+  ok: boolean
+  timedOut: boolean
+  stdout: string
+  exitHint?: string
+  error?: string
+}
+
+interface SessionRecord {
+  sessionId: string
+  alias: string
+  status: SessionStatus
+  target?: string
+  lastError?: string
+  io: SessionIo
+  lastUsed: number
+  readOffset: number
+  handshakeConsumed: number
+}
+
+const HANDSHAKE_MS = 15_000
+const DEFAULT_IDLE_MS = 30 * 60_000
+const DEFAULT_SMS_TIMEOUT_MS = 180_000
+const DEFAULT_EXEC_TIMEOUT_MS = 60_000
+const DEFAULT_MAX_OUTPUT = 2 * 1024 * 1024
+const DEFAULT_WAIT_SLICE_MS = 100
+const RECENT_BYTES = 4 * 1024
+const RECENT_LINES = 30
+const MAX_SMS_ATTEMPTS = 3
+
+export class SessionHub {
+  private readonly store: ConfigStore
+  private readonly ask: AskUser
+  private readonly openIo: (
+    host: InteractHost,
+    options?: { signal?: AbortSignal },
+  ) => Promise<SessionIo>
+  private readonly now: () => number
+  private readonly idleMs: number
+  private readonly smsTimeoutMs: number
+  private readonly execTimeoutMs: number
+  private readonly handshakeTimeoutMs: number
+  private readonly maxOutputBytes: number
+  private readonly waitSliceMs: number
+  private readonly sessions = new Map<string, SessionRecord>()
+  private readonly locks = new Set<string>()
+  private nextId = 1
+  private readonly sweeper: ReturnType<typeof setInterval>
+
+  constructor(opts: {
+    store: ConfigStore
+    ask: AskUser
+    openIo?: (host: InteractHost, options?: { signal?: AbortSignal }) => Promise<SessionIo>
+    now?: () => number
+    idleMs?: number
+    smsTimeoutMs?: number
+    execTimeoutMs?: number
+    handshakeTimeoutMs?: number
+    maxOutputBytes?: number
+    waitSliceMs?: number
+  }) {
+    this.store = opts.store
+    this.ask = opts.ask
+    this.openIo = opts.openIo ?? ((host, options) => this.openDefaultIo(host, options))
+    this.now = opts.now ?? Date.now
+    this.idleMs = opts.idleMs ?? DEFAULT_IDLE_MS
+    this.smsTimeoutMs = opts.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS
+    this.execTimeoutMs = opts.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS
+    this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? HANDSHAKE_MS
+    this.maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT
+    this.waitSliceMs = opts.waitSliceMs ?? DEFAULT_WAIT_SLICE_MS
+    this.sweeper = setInterval(() => this.sweepIdle(), this.idleMs / 4)
+    this.sweeper.unref?.()
+  }
+
+  async connect(
+    alias: string,
+    options?: { target?: string; reset?: boolean; signal?: AbortSignal },
+  ): Promise<ConnectResult> {
+    const host = this.store.find(alias)
+    if (!host) return fail(alias, 'alias not found — use sshx_add')
+
+    if (!options?.reset) {
+      const existing = this.findLive(alias)
+      if (existing?.status === 'ready') return toConnectResult(existing, true)
+    }
+
+    if (this.locks.has(alias)) return fail(alias, 'alias is busy')
+
+    const keyPath = expandHome(host.keyPath)
+    if (!existsSync(keyPath)) return fail(alias, `private key not found: ${keyPath}`)
+
+    if (options?.reset) this.close({ alias })
+
+    if (!options?.reset) {
+      const existing = this.findLive(alias)
+      if (existing) {
+        this.locks.add(alias)
+        try {
+          return await this.handshake(existing, host, options)
+        } catch (err) {
+          return this.failLive(existing, errorMessage(err))
+        } finally {
+          this.locks.delete(alias)
+        }
+      }
+    }
+
+    this.locks.add(alias)
+    const sessionId = `s${this.nextId++}`
+    let session: SessionRecord | undefined
+    try {
+      const io = await this.openIo(host, options)
+      session = {
+        sessionId,
+        alias,
+        status: 'connecting',
+        io,
+        lastUsed: this.now(),
+        readOffset: 0,
+        handshakeConsumed: 0,
+      }
+      this.sessions.set(sessionId, session)
+      this.watchRemoteClose(session)
+      return await this.handshake(session, host, options)
+    } catch (err) {
+      const message = errorMessage(err)
+      if (session) this.drop(session, message)
+      return fail(alias, message, sessionId)
+    } finally {
+      this.locks.delete(alias)
+    }
+  }
+
+  async exec(
+    ref: { alias?: string; sessionId?: string },
+    command: string,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<ExecResult> {
+    const session = this.resolveOne(ref)
+    if (!session) {
+      return { ok: false, timedOut: false, stdout: '', error: reconnectHint('session not found') }
+    }
+    if (session.status === 'closed') {
+      return { ok: false, timedOut: false, stdout: '', error: reconnectHint('session is closed') }
+    }
+    if (session.status !== 'ready') {
+      return { ok: false, timedOut: false, stdout: '', error: `session is ${session.status}` }
+    }
+    if (this.locks.has(session.alias)) {
+      return { ok: false, timedOut: false, stdout: '', error: 'alias is busy' }
+    }
+
+    this.locks.add(session.alias)
+    session.lastUsed = this.now()
+    const offset = session.io.readSince(0).length
+    try {
+      session.io.write(command.endsWith('\n') ? command : `${command}\n`)
+      const deadline = Date.now() + (timeoutMs ?? this.execTimeoutMs)
+      while (Date.now() < deadline) {
+        if (signal?.aborted) throw abortError(signal)
+        const delta = this.cap(session.io.readSince(offset))
+        if (detectShellPrompt(delta)) {
+          session.lastUsed = this.now()
+          session.readOffset = offset + delta.length
+          return { ok: true, timedOut: false, stdout: stripTrailingPrompt(delta) }
+        }
+        await sleep(this.waitSliceMs, signal)
+      }
+      const stdout = this.cap(session.io.readSince(offset))
+      session.lastUsed = this.now()
+      session.readOffset = offset + stdout.length
+      return { ok: false, timedOut: true, stdout }
+    } catch (err) {
+      const stdout = this.cap(session.io.readSince(offset))
+      session.lastUsed = this.now()
+      session.readOffset = offset + stdout.length
+      return { ok: false, timedOut: false, stdout, error: errorMessage(err) }
+    } finally {
+      this.locks.delete(session.alias)
+    }
+  }
+
+  async send(
+    ref: { alias?: string; sessionId?: string },
+    data: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const session = this.resolveOne(ref)
+    if (!session) return { ok: false, error: reconnectHint('session not found') }
+    if (session.status === 'closed') return { ok: false, error: reconnectHint('session is closed') }
+    session.io.write(data)
+    session.lastUsed = this.now()
+    try {
+      if (isHandshakeStatus(session.status)) await this.advanceLive(session, signal)
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  async read(
+    ref: { alias?: string; sessionId?: string },
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; stdout: string; error?: string }> {
+    const session = this.resolveOne(ref)
+    if (!session) return { ok: false, stdout: '', error: reconnectHint('session not found') }
+    if (session.status === 'closed') return { ok: false, stdout: '', error: reconnectHint('session is closed') }
+    const stdout = this.cap(session.io.readSince(session.readOffset))
+    session.readOffset += stdout.length
+    session.lastUsed = this.now()
+    try {
+      if (isHandshakeStatus(session.status)) await this.advanceLive(session, signal)
+      return { ok: true, stdout }
+    } catch (err) {
+      return { ok: false, stdout, error: errorMessage(err) }
+    }
+  }
+
+  list(): Array<LiveSession & { target?: string }> {
+    const rows: Array<LiveSession & { target?: string }> = []
+    for (const session of this.sessions.values()) {
+      if (session.status === 'closed') continue
+      const row: LiveSession = {
+        sessionId: session.sessionId,
+        alias: session.alias,
+        status: session.status,
+      }
+      if (session.target !== undefined) row.target = session.target
+      if (session.lastError !== undefined) row.lastError = session.lastError
+      rows.push(row)
+    }
+    return rows
+  }
+
+  close(ref: { alias?: string; sessionId?: string }): { ok: boolean; closed: number } {
+    const targets = this.resolveMany(ref)
+    for (const session of targets) this.drop(session)
+    return { ok: true, closed: targets.length }
+  }
+
+  dispose(): void {
+    clearInterval(this.sweeper)
+    for (const session of [...this.sessions.values()]) this.drop(session)
+  }
+
+  private openDefaultIo(
+    host: InteractHost,
+    options?: { signal?: AbortSignal },
+  ): Promise<SessionIo> {
+    return openPtySession(host, {
+      signal: options?.signal,
+      smsTimeoutMs: this.smsTimeoutMs,
+      onKeyboardInteractive: async (prompts, signal) => {
+        const answers: string[] = []
+        for (const prompt of prompts) {
+          const kind = classifyPrompt(prompt)
+          if (kind === 'sms' || kind === 'sms-retry') {
+            answers.push(await this.ask.sms(prompt, this.smsSignal(signal ?? options?.signal)))
+          } else answers.push('')
+        }
+        return answers
+      },
+    })
+  }
+
+  private async handshake(
+    session: SessionRecord,
+    host: InteractHost,
+    options?: { target?: string; reset?: boolean; signal?: AbortSignal },
+  ): Promise<ConnectResult> {
+    let consumed = session.handshakeConsumed
+    let smsAttempts = 0
+    let nextTimeout = this.handshakeTimeoutMs
+
+    while (true) {
+      let kind: 'sms' | 'sms-retry' | 'menu' | 'shell'
+      try {
+        kind = await this.waitForPrompt(session, consumed, options?.signal, nextTimeout)
+      } catch (err) {
+        return this.failLive(session, errorMessage(err))
+      }
+      nextTimeout = this.handshakeTimeoutMs
+      const screen = session.io.readSince(0)
+      const recent = recentWindow(session.io.readSince(consumed))
+
+      if (kind === 'sms' || kind === 'sms-retry') {
+        session.status = 'awaiting-sms'
+        if (smsAttempts >= MAX_SMS_ATTEMPTS) {
+          this.drop(session, 'SMS verification failed')
+          return fail(session.alias, 'SMS verification failed', session.sessionId)
+        }
+        const code = await this.ask.sms(recent, this.smsSignal(options?.signal))
+        consumed = screen.length
+        session.handshakeConsumed = consumed
+        session.io.write(`${code}\n`)
+        smsAttempts++
+        continue
+      }
+
+      if (kind === 'menu') {
+        session.status = 'awaiting-host'
+        const rows = parseHostMenu(screen)
+        if (rows.length === 0) {
+          session.handshakeConsumed = screen.length
+          session.lastError = 'host menu not parsed'
+          return {
+            ok: false,
+            sessionId: session.sessionId,
+            alias: session.alias,
+            status: 'awaiting-host',
+            error: 'host menu not parsed',
+            screen,
+          }
+        }
+        const raw = options?.target ?? host.defaultTarget
+        const needle = raw && raw.trim() !== '' ? raw.trim() : undefined
+        const hits = needle ? matchHostTarget(rows, needle) : []
+        let answer: string
+        if (hits.length === 1) {
+          answer = hits[0]!.index
+          session.target = hits[0]!.name
+        } else {
+          answer = await this.ask.chooseHost(rows, screen, options?.signal)
+          session.target = resolveChosenTarget(rows, answer)
+        }
+        consumed = screen.length
+        session.handshakeConsumed = consumed
+        session.io.write(`${answer}\n`)
+        nextTimeout = this.execTimeoutMs
+        continue
+      }
+
+      session.status = 'ready'
+      session.lastUsed = this.now()
+      session.readOffset = screen.length
+      return toConnectResult(session, true)
+    }
+  }
+
+  private async waitForPrompt(
+    session: SessionRecord,
+    consumed: number,
+    signal?: AbortSignal,
+    timeoutMs = this.handshakeTimeoutMs,
+  ): Promise<'sms' | 'sms-retry' | 'menu' | 'shell'> {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw abortError(signal)
+      const kind = classifyPrompt(recentWindow(session.io.readSince(consumed)))
+      if (kind === 'sms' || kind === 'sms-retry' || kind === 'menu' || kind === 'shell') return kind
+      await sleep(this.waitSliceMs, signal)
+    }
+    throw new Error('handshake timeout')
+  }
+
+  private async advanceLive(session: SessionRecord, signal?: AbortSignal): Promise<void> {
+    const timeout = session.status === 'awaiting-host' ? this.execTimeoutMs : this.handshakeTimeoutMs
+    try {
+      const kind = await this.waitForPrompt(session, session.handshakeConsumed, signal, timeout)
+      if (kind === 'shell') {
+        session.status = 'ready'
+        session.lastUsed = this.now()
+        session.readOffset = session.io.readSince(0).length
+      } else if (kind === 'menu') {
+        session.status = 'awaiting-host'
+      } else {
+        session.status = 'awaiting-sms'
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err
+      // keep the live handshake session for another send/read/connect
+    }
+  }
+
+  private watchRemoteClose(session: SessionRecord): void {
+    session.io.onClose?.(() => {
+      if (session.status === 'closed') return
+      this.drop(session, 'remote disconnect')
+    })
+  }
+
+  private failLive(session: SessionRecord, message: string): ConnectResult {
+    if (session.status === 'awaiting-host' || session.status === 'awaiting-sms') {
+      session.lastError = message
+      const result: ConnectResult = {
+        ok: false,
+        sessionId: session.sessionId,
+        alias: session.alias,
+        status: session.status,
+        error: message,
+        screen: session.io.readSince(0),
+      }
+      return result
+    }
+    this.drop(session, message)
+    return fail(session.alias, message, session.sessionId)
+  }
+
+  private smsSignal(user?: AbortSignal): AbortSignal {
+    const timeout = AbortSignal.timeout(this.smsTimeoutMs)
+    return user ? AbortSignal.any([user, timeout]) : timeout
+  }
+
+  private sweepIdle(): void {
+    const now = this.now()
+    for (const session of [...this.sessions.values()]) {
+      if (this.locks.has(session.alias)) continue
+      if (session.status === 'closed') continue
+      if (now - session.lastUsed > this.idleMs) {
+        this.drop(session, 'idle timeout')
+      }
+    }
+  }
+
+  private findLive(alias: string): SessionRecord | undefined {
+    for (const session of this.sessions.values()) {
+      if (session.alias === alias && session.status !== 'closed') return session
+    }
+  }
+
+  private resolveOne(ref: { alias?: string; sessionId?: string }): SessionRecord | undefined {
+    if (ref.sessionId !== undefined) return this.sessions.get(ref.sessionId)
+    if (ref.alias === undefined) return undefined
+    const matches = [...this.sessions.values()].filter((session) => session.alias === ref.alias)
+    const ready = matches.filter((session) => session.status === 'ready')
+    if (ready.length === 1) return ready[0]
+    if (matches.length === 1) return matches[0]
+  }
+
+  private resolveMany(ref: { alias?: string; sessionId?: string }): SessionRecord[] {
+    if (ref.sessionId !== undefined) {
+      const session = this.sessions.get(ref.sessionId)
+      return session ? [session] : []
+    }
+    if (ref.alias !== undefined) {
+      return [...this.sessions.values()].filter((session) => session.alias === ref.alias)
+    }
+    return []
+  }
+
+  private drop(session: SessionRecord, error?: string): void {
+    session.status = 'closed'
+    if (error !== undefined) session.lastError = error
+    try {
+      session.io.close()
+    } catch {
+      // ignore close errors
+    }
+    this.sessions.delete(session.sessionId)
+  }
+
+  private cap(text: string): string {
+    return text.length > this.maxOutputBytes ? text.slice(0, this.maxOutputBytes) : text
+  }
+}
+
+function toConnectResult(session: SessionRecord, ok: boolean): ConnectResult {
+  const result: ConnectResult = {
+    ok,
+    sessionId: session.sessionId,
+    alias: session.alias,
+    status: session.status,
+  }
+  if (session.target !== undefined) result.target = session.target
+  if (session.lastError !== undefined) result.error = session.lastError
+  return result
+}
+
+function isHandshakeStatus(status: SessionStatus): boolean {
+  return status === 'connecting' || status === 'awaiting-sms' || status === 'awaiting-host'
+}
+
+function reconnectHint(prefix: string): string {
+  return `${prefix} — reconnect with sshx_connect`
+}
+
+function fail(alias: string, error: string, sessionId?: string): ConnectResult {
+  const result: ConnectResult = { ok: false, alias, status: 'closed', error }
+  if (sessionId !== undefined) result.sessionId = sessionId
+  return result
+}
+
+function resolveChosenTarget(rows: HostMenuRow[], answer: string): string {
+  const trimmed = answer.trim()
+  const byIndex = rows.find((row) => row.index === trimmed)
+  if (byIndex) return byIndex.name
+  const byName = rows.find((row) => row.name === trimmed)
+  if (byName) return byName.name
+  if (trimmed === '') return trimmed
+  const hits = matchHostTarget(rows, trimmed)
+  if (hits.length === 1) return hits[0]!.name
+  return trimmed
+}
+
+function recentWindow(text: string): string {
+  const sliced = text.length > RECENT_BYTES ? text.slice(-RECENT_BYTES) : text
+  const lines = sliced.split(/\r?\n/)
+  if (lines.length <= RECENT_LINES) return sliced
+  return lines.slice(-RECENT_LINES).join('\n')
+}
+
+function stripTrailingPrompt(delta: string): string {
+  const lines = delta.split(/\r?\n/)
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop()
+  if (lines.length > 0) lines.pop()
+  return lines.join('\n')
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function abortError(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason
+  return new Error(typeof signal.reason === 'string' ? signal.reason : 'aborted')
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError(signal))
+      return
+    }
+    const timer = setTimeout(resolve, ms)
+    if (!signal) return
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortError(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}

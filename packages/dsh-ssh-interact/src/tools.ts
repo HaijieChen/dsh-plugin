@@ -1,0 +1,325 @@
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
+import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { SessionHub } from './session.ts'
+import type { ConfigStore } from './store.ts'
+
+const STATUS = ['connecting', 'awaiting-sms', 'awaiting-host', 'ready', 'closed'] as const
+
+function text(value: string): ContentBlock[] {
+  return [{ type: 'text', text: value }]
+}
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function screenExcerpt(screen: string): string {
+  const lines = screen.split(/\r?\n/)
+  const clipped = lines.length > 20 ? lines.slice(-20).join('\n') : screen
+  return clipped.length > 800 ? clipped.slice(-800) : clipped
+}
+
+function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T): T {
+  if (result.ok || result.error === undefined) return result
+  if (/sshx_connect/.test(result.error)) return result
+  if (result.error === 'session not found' || /closed/i.test(result.error)) {
+    return { ...result, error: `${result.error} — reconnect with sshx_connect` }
+  }
+  return result
+}
+
+export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition[] {
+  const list = defineTool({
+    name: 'sshx_list',
+    description: 'List configured bastion hosts (alias, host, user, keyReady). No key material. Use sshx_connect after sshx_add.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          hosts: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                alias: { type: 'string', required: true },
+                host: { type: 'string', required: true },
+                port: { type: 'integer', required: true },
+                user: { type: 'string', required: true },
+                keyReady: { type: 'boolean', required: true },
+                defaultTarget: { type: 'string' },
+                createdAt: { type: 'integer', required: true },
+                updatedAt: { type: 'integer', required: true },
+              },
+            },
+          },
+        },
+      },
+      render(_args, value) {
+        const hosts = value.hosts
+        if (hosts.length === 0) return text('no hosts configured')
+        return text(hosts.map((host) => `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady}`).join('\n'))
+      },
+    },
+    async execute() {
+      return { hosts: store.list().map((entry) => store.summarize(entry)) }
+    },
+  })
+
+  const add = defineTool({
+    name: 'sshx_add',
+    description: 'Add or update a bastion host (alias, host, user, keyPath; optional port, passphrase, defaultTarget).',
+    parameters: {
+      alias: { type: 'string', required: true, description: 'Stable alias used by sshx_connect / sshx_exec.' },
+      host: { type: 'string', required: true, description: 'Bastion hostname or IP.' },
+      user: { type: 'string', required: true, description: 'SSH user.' },
+      keyPath: { type: 'string', required: true, description: 'Private key path. File must exist at sshx_connect time.' },
+      port: { type: 'integer', description: 'SSH port (default 60022).' },
+      passphrase: { type: 'string', description: 'Passphrase for an encrypted private key. Never rendered.' },
+      defaultTarget: { type: 'string', description: 'Default menu target (hostname or IP) when connect omits target.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          alias: { type: 'string' },
+          host: { type: 'string' },
+          port: { type: 'integer' },
+          user: { type: 'string' },
+          keyReady: { type: 'boolean' },
+          defaultTarget: { type: 'string' },
+          createdAt: { type: 'integer' },
+          updatedAt: { type: 'integer' },
+          error: { type: 'string' },
+        },
+      },
+      render(_args, value) {
+        if (!value.ok) return text(`add failed: ${value.error ?? 'unknown error'}`)
+        return text(`added ${value.alias ?? ''} keyReady=${value.keyReady === true}`)
+      },
+    },
+    async execute(args) {
+      try {
+        const entry = store.upsert(args)
+        return { ok: true, ...store.summarize(entry) }
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) }
+      }
+    },
+  })
+
+  const connect = defineTool({
+    name: 'sshx_connect',
+    description: 'Connect alias through SMS then host menu. Reuses a ready session unless reset is true. The only tool that prompts the user.',
+    timeoutMs: 360000,
+    parameters: {
+      alias: { type: 'string', required: true, description: 'Bastion alias from sshx_add / sshx_list.' },
+      target: { type: 'string', description: 'Host name or IP to auto-select from the menu.' },
+      reset: { type: 'boolean', description: 'Close any ready session and run the two-stage handshake again.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          sessionId: { type: 'string' },
+          alias: { type: 'string', required: true },
+          target: { type: 'string' },
+          status: { type: 'string', enum: [...STATUS], required: true },
+          error: { type: 'string' },
+          screen: { type: 'string' },
+        },
+      },
+      render(_args, value) {
+        if (!value.ok) {
+          const reason = value.error
+            ?? (value.status === 'awaiting-host' ? 'host menu not parsed' : 'unknown error')
+          const screen = value.screen ? `\n${screenExcerpt(value.screen)}` : ''
+          return text(`connect failed: ${reason}${screen}`)
+        }
+        const target = value.target ? ` ${value.target}` : ''
+        return text(`connected ${value.alias} ${value.status}${target}`)
+      },
+    },
+    async execute(args, exec) {
+      try {
+        return await hub.connect(args.alias, {
+          target: args.target,
+          reset: args.reset,
+          signal: exec.signal,
+        })
+      } catch (err) {
+        return { ok: false, alias: args.alias, status: 'closed' as const, error: errorMessage(err) }
+      }
+    },
+  })
+
+  const execTool = defineTool({
+    name: 'sshx_exec',
+    description: 'Run one command on a ready PTY session (alias or sessionId). Reads until the next shell prompt.',
+    parameters: {
+      alias: { type: 'string', description: 'Bastion alias when it has a single ready session.' },
+      sessionId: { type: 'string', description: 'Exact session id from sshx_connect / sshx_sessions.' },
+      command: { type: 'string', required: true, description: 'Command written to the PTY, followed by a newline.' },
+      timeoutMs: { type: 'integer', description: 'Timeout in milliseconds (default 60000).' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          timedOut: { type: 'boolean', required: true },
+          stdout: { type: 'string', required: true },
+          exitHint: { type: 'string' },
+          error: { type: 'string' },
+        },
+      },
+      render(_args, value) {
+        const parts: string[] = []
+        if (value.timedOut) parts.push('[timed out]')
+        if (value.stdout !== '') parts.push(value.stdout)
+        if (value.error !== undefined) parts.push(`error: ${value.error}`)
+        return text(parts.join('\n') || (value.ok ? 'ok' : 'failed'))
+      },
+    },
+    async execute(args, exec) {
+      try {
+        const result = await hub.exec(
+          { alias: args.alias, sessionId: args.sessionId },
+          args.command,
+          args.timeoutMs,
+          exec.signal,
+        )
+        return withReconnectHint(result)
+      } catch (err) {
+        return { ok: false, timedOut: false, stdout: '', error: errorMessage(err) }
+      }
+    },
+  })
+
+  const send = defineTool({
+    name: 'sshx_send',
+    description: 'Write raw data to a live session. Handshake send may wait for the next prompt.',
+    parameters: {
+      alias: { type: 'string', description: 'Bastion alias when it has a single session.' },
+      sessionId: { type: 'string', description: 'Exact session id.' },
+      data: { type: 'string', required: true, description: 'Raw bytes to write to the PTY.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          error: { type: 'string' },
+        },
+      },
+      render(_args, value) {
+        return text(value.ok ? 'sent' : `send failed: ${value.error ?? 'unknown error'}`)
+      },
+    },
+    async execute(args, exec) {
+      return withReconnectHint(await hub.send({ alias: args.alias, sessionId: args.sessionId }, args.data, exec.signal))
+    },
+  })
+
+  const read = defineTool({
+    name: 'sshx_read',
+    description: 'Read output since the last exec/read on a live session.',
+    parameters: {
+      alias: { type: 'string', description: 'Bastion alias when it has a single session.' },
+      sessionId: { type: 'string', description: 'Exact session id.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          stdout: { type: 'string', required: true },
+          error: { type: 'string' },
+        },
+      },
+      render(_args, value) {
+        if (!value.ok) return text(`read failed: ${value.error ?? 'unknown error'}`)
+        return text(value.stdout === '' ? '(no new output)' : value.stdout)
+      },
+    },
+    async execute(args, exec) {
+      return withReconnectHint(await hub.read({ alias: args.alias, sessionId: args.sessionId }, exec.signal))
+    },
+  })
+
+  const sessions = defineTool({
+    name: 'sshx_sessions',
+    description: 'List live interactive sessions (id, alias, status, target). Never includes SMS codes.',
+    parameters: {},
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          sessions: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                sessionId: { type: 'string', required: true },
+                alias: { type: 'string', required: true },
+                status: { type: 'string', enum: [...STATUS], required: true },
+                target: { type: 'string' },
+                lastError: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+      render(_args, value) {
+        if (value.sessions.length === 0) return text('no sessions')
+        return text(value.sessions.map((session) => {
+          const target = session.target ? ` ${session.target}` : ''
+          return `${session.sessionId} ${session.alias} ${session.status}${target}`
+        }).join('\n'))
+      },
+    },
+    async execute() {
+      return { sessions: hub.list() }
+    },
+  })
+
+  const close = defineTool({
+    name: 'sshx_close',
+    description: 'Close one session by sessionId, or every session for an alias.',
+    parameters: {
+      alias: { type: 'string', description: 'Close every session for this alias.' },
+      sessionId: { type: 'string', description: 'Close this exact session.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          ok: { type: 'boolean', required: true },
+          closed: { type: 'integer', required: true },
+        },
+      },
+      render(_args, value) {
+        return text(`closed ${value.closed} session(s)`)
+      },
+    },
+    async execute(args) {
+      return hub.close({ alias: args.alias, sessionId: args.sessionId })
+    },
+  })
+
+  return [list, add, connect, execTool, send, read, sessions, close]
+}

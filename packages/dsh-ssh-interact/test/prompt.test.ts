@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+import {
+  classifyPrompt,
+  detectShellPrompt,
+  looksLikeSmsError,
+  matchHostTarget,
+  parseHostMenu,
+} from '../src/prompt.ts'
+
+describe('classifyPrompt', () => {
+  it('classifies Chinese SMS prompt', () => {
+    expect(classifyPrompt('请输入短信验证码:')).toBe('sms')
+  })
+
+  it('classifies English verification-code prompt', () => {
+    expect(classifyPrompt('Verification code:')).toBe('sms')
+  })
+
+  it('classifies SMS retry ahead of SMS', () => {
+    expect(classifyPrompt('验证码错误，请重新输入')).toBe('sms-retry')
+  })
+
+  it('classifies host menu with rows and selector', () => {
+    expect(classifyPrompt('[1] test-enapi  115.227.41.21\n请选择主机:')).toBe('menu')
+  })
+
+  it('classifies a shell prompt', () => {
+    expect(classifyPrompt('me@host:~$ ')).toBe('shell')
+  })
+})
+
+describe('parseHostMenu', () => {
+  it('parses bracketed index, name, and IPv4', () => {
+    expect(parseHostMenu('[1] test-enapi  115.227.41.21\n[2] other  10.0.0.2')).toEqual([
+      { index: '1', name: 'test-enapi', ip: '115.227.41.21' },
+      { index: '2', name: 'other', ip: '10.0.0.2' },
+    ])
+  })
+
+  it('parses parenthesis and dotted menu lines', () => {
+    expect(parseHostMenu('1) hostname 192.168.0.1\n1. hostname')).toEqual([
+      { index: '1', name: 'hostname', ip: '192.168.0.1' },
+      { index: '1', name: 'hostname' },
+    ])
+  })
+})
+
+describe('matchHostTarget', () => {
+  const rows = parseHostMenu('[1] test-enapi  115.227.41.21\n[2] other  10.0.0.2')
+
+  it('matches a unique IP', () => {
+    expect(matchHostTarget(rows, '115.227.41.21')).toEqual([
+      { index: '1', name: 'test-enapi', ip: '115.227.41.21' },
+    ])
+  })
+
+  it('matches a unique name substring', () => {
+    expect(matchHostTarget(rows, 'test')).toEqual([
+      { index: '1', name: 'test-enapi', ip: '115.227.41.21' },
+    ])
+  })
+
+  it('does not treat bare digits as an auto target', () => {
+    expect(matchHostTarget(rows, '1')).toEqual([])
+  })
+
+  it('returns empty when nothing matches', () => {
+    expect(matchHostTarget(rows, 'nope')).toEqual([])
+  })
+})
+
+describe('detectShellPrompt', () => {
+  it('detects a hash shell prompt', () => {
+    expect(detectShellPrompt('root@web:~# ')).toBe(true)
+  })
+
+  it('does not treat a host selector as a shell prompt', () => {
+    expect(detectShellPrompt('请选择主机:')).toBe(false)
+  })
+})
+
+describe('looksLikeSmsError', () => {
+  it('detects a Chinese SMS error', () => {
+    expect(looksLikeSmsError('验证码错误')).toBe(true)
+  })
+})

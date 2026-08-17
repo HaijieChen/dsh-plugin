@@ -1,0 +1,87 @@
+import { tokenNeedsRefresh, type AuthKind } from './auth.ts'
+import { emptySnapshot } from './parse.ts'
+import type { CodexAuthEntry, UsageSnapshot } from './types.ts'
+
+export interface UsageStoreDeps {
+  ttlMs: number
+  now: () => number
+  loadAuth: () => Promise<AuthKind>
+  fetchUsage: (entry: CodexAuthEntry) => Promise<UsageSnapshot>
+  refreshAuth: (entry: CodexAuthEntry) => Promise<CodexAuthEntry>
+}
+
+interface Cache {
+  snapshot: UsageSnapshot
+  at: number
+}
+
+export class UsageStore {
+  private cache: Cache | undefined
+  private lastOk: UsageSnapshot | undefined
+  private loggingIn = false
+
+  constructor(private readonly deps: UsageStoreDeps) {}
+
+  setLoggingIn(value: boolean): void {
+    this.loggingIn = value
+  }
+
+  async getStatus(): Promise<UsageSnapshot> {
+    if (this.loggingIn) {
+      return emptySnapshot('logging-in', '等待浏览器确认…', {
+        email: this.lastOk?.email ?? null,
+        fetchedAt: this.lastOk?.fetchedAt ?? null,
+      })
+    }
+    const now = this.deps.now()
+    if (this.cache !== undefined && now - this.cache.at < this.deps.ttlMs) {
+      return this.cache.snapshot
+    }
+    return this.refresh()
+  }
+
+  async refresh(): Promise<UsageSnapshot> {
+    if (this.loggingIn) {
+      return emptySnapshot('logging-in', '等待浏览器确认…', {
+        email: this.lastOk?.email ?? null,
+        fetchedAt: this.lastOk?.fetchedAt ?? null,
+      })
+    }
+    const snapshot = await this.loadFresh()
+    this.cache = { snapshot, at: this.deps.now() }
+    if (snapshot.status === 'ok' && snapshot.message === null) this.lastOk = snapshot
+    return snapshot
+  }
+
+  private async loadFresh(): Promise<UsageSnapshot> {
+    const auth = await this.deps.loadAuth()
+    if (auth.kind === 'logged-out') {
+      return emptySnapshot('logged-out', '请先登录 Codex')
+    }
+    let entry = auth.entry
+    if (tokenNeedsRefresh(entry, this.deps.now())) {
+      try {
+        entry = await this.deps.refreshAuth(entry)
+      } catch {
+        return emptySnapshot('expired', '请先登录 Codex', { email: entry.email })
+      }
+    }
+    let snapshot = withIdentity(await this.deps.fetchUsage(entry), entry)
+    if (snapshot.status === 'expired') {
+      try {
+        entry = await this.deps.refreshAuth(entry)
+        snapshot = withIdentity(await this.deps.fetchUsage(entry), entry)
+      } catch {
+        return emptySnapshot('expired', '请先登录 Codex', { email: entry.email })
+      }
+    }
+    if (snapshot.status === 'unavailable' && this.lastOk !== undefined) {
+      return { ...this.lastOk, message: snapshot.message }
+    }
+    return snapshot
+  }
+}
+
+function withIdentity(snapshot: UsageSnapshot, entry: CodexAuthEntry): UsageSnapshot {
+  return { ...snapshot, email: snapshot.email ?? entry.email }
+}

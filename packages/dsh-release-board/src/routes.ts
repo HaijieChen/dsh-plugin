@@ -12,7 +12,7 @@ import {
   updateItem,
 } from './model.ts'
 import { PLUGIN_PATH, resolveStorePath } from './paths.ts'
-import type { ReleaseStore } from './store.ts'
+import { LOAD_IO_ERROR, SAVE_ERROR, type ReleaseStore } from './store.ts'
 import type { EnvAction, ItemType, ModelResult, ReleaseFile } from './types.ts'
 
 export interface RouteDeps {
@@ -27,29 +27,33 @@ export async function handleReleaseRequest(
   deps: RouteDeps,
 ): Promise<{ status: number; value: unknown }> {
   const method = input.method.toUpperCase()
-  const pathname = normalizePath(input.pathname)
-  const route = matchRoute(pathname)
-  if (!route) return { status: 404, value: { error: 'not found' } }
-  if (!allowedMethod(route.kind, method)) return { status: 405, value: { error: 'method not allowed' } }
+  try {
+    const pathname = normalizePath(input.pathname)
+    const route = matchRoute(pathname)
+    if (!route) return { status: 404, value: { error: 'not found' } }
+    if (!allowedMethod(route.kind, method)) return { status: 405, value: { error: 'method not allowed' } }
 
-  const resolved = resolveStorePath({
-    storePath: deps.configuredStorePath,
-    workspaceCwd: input.workspace,
-  })
-  if (!resolved.ok) return fail(resolved.error)
-  const storePath = resolved.value
+    const resolved = resolveStorePath({
+      storePath: deps.configuredStorePath,
+      workspaceCwd: input.workspace,
+    })
+    if (!resolved.ok) return fail(resolved.error)
+    const storePath = resolved.value
 
-  const loaded = await deps.store.load(storePath)
-  if (!loaded.ok) return fail(loaded.error)
-  const file = loaded.value
+    const loaded = await deps.store.load(storePath)
+    if (!loaded.ok) return fail(loaded.error)
+    const file = loaded.value
 
-  if (route.kind === 'snapshot') return ok(storePath, file)
+    if (route.kind === 'snapshot') return ok(storePath, file)
 
-  const next = applyRoute(route, method, file, input.body, deps)
-  if (!next.ok) return fail(next.error)
-  const saved = await deps.store.save(storePath, next.value)
-  if (!saved.ok) return fail(saved.error)
-  return ok(storePath, next.value)
+    const next = applyRoute(route, method, file, input.body, deps)
+    if (!next.ok) return fail(next.error)
+    const saved = await deps.store.save(storePath, next.value)
+    if (!saved.ok) return fail(saved.error)
+    return ok(storePath, next.value)
+  } catch {
+    return ioFail(method)
+  }
 }
 
 export function registerReleaseRoutes(ctx: Context, deps: RouteDeps): () => void {
@@ -57,36 +61,40 @@ export function registerReleaseRoutes(ctx: Context, deps: RouteDeps): () => void
     kind: 'prefix',
     path: PLUGIN_PATH,
     handler: async (req, res) => {
-      if (!trustedRequest(req)) {
-        req.resume()
-        json(res, 403, { error: 'forbidden' })
-        return
-      }
-
-      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
-      const pathname = url.pathname.startsWith(PLUGIN_PATH)
-        ? url.pathname.slice(PLUGIN_PATH.length) || '/'
-        : url.pathname
-
-      let body: unknown
-      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'DELETE') {
-        const parsed = await readJsonBody(req)
-        if (!parsed.ok) {
-          json(res, 400, { error: 'bad json' })
+      try {
+        if (!trustedRequest(req)) {
+          req.resume()
+          json(res, 403, { error: 'forbidden' })
           return
         }
-        body = parsed.value
-      } else {
-        req.resume()
-      }
 
-      const result = await handleReleaseRequest({
-        method: req.method ?? 'GET',
-        pathname,
-        workspace: requestHeader(req, 'x-dsh-workspace'),
-        body,
-      }, deps)
-      json(res, result.status, result.value)
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+        const pathname = url.pathname.startsWith(PLUGIN_PATH)
+          ? url.pathname.slice(PLUGIN_PATH.length) || '/'
+          : url.pathname
+
+        let body: unknown
+        if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'DELETE') {
+          const parsed = await readJsonBody(req)
+          if (!parsed.ok) {
+            json(res, 400, { error: 'bad json' })
+            return
+          }
+          body = parsed.value
+        } else {
+          req.resume()
+        }
+
+        const result = await handleReleaseRequest({
+          method: req.method ?? 'GET',
+          pathname,
+          workspace: requestHeader(req, 'x-dsh-workspace'),
+          body,
+        }, deps)
+        json(res, result.status, result.value)
+      } catch {
+        json(res, 500, { error: ioError((req.method ?? 'GET').toUpperCase()) })
+      }
     },
   })
 }
@@ -192,7 +200,16 @@ function ok(storePath: string, file: ReleaseFile): { status: number; value: unkn
 }
 
 function fail(error: string): { status: number; value: unknown } {
+  if (error === LOAD_IO_ERROR || error === SAVE_ERROR) return { status: 500, value: { error } }
   return { status: 400, value: { error } }
+}
+
+function ioError(method: string): string {
+  return method === 'GET' || method === 'HEAD' ? LOAD_IO_ERROR : SAVE_ERROR
+}
+
+function ioFail(method: string): { status: number; value: unknown } {
+  return { status: 500, value: { error: ioError(method) } }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

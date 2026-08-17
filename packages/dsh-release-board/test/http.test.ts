@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { EMPTY_FILE } from '../src/model.ts'
 import { ReleaseStore, type StoreIo } from '../src/store.ts'
 import { trustedRequest } from '../src/http.ts'
-import { handleReleaseRequest, type RouteDeps } from '../src/routes.ts'
+import { handleReleaseRequest, registerReleaseRoutes, type RouteDeps } from '../src/routes.ts'
 
 function request(overrides: {
   remoteAddress?: string
@@ -160,5 +160,107 @@ describe('handleReleaseRequest', () => {
         items: [{ id: 'id-2', status: 'archived', archivedAt: '2026-08-17T00:00:00.000Z' }],
       },
     })
+  })
+
+  it('returns 400 JSON when the file is corrupt', async () => {
+    const io = memoryIo({ [storePath]: '{' })
+    const result = await handleReleaseRequest({
+      method: 'GET',
+      pathname: '/snapshot',
+      workspace,
+    }, { ...setup().deps, store: new ReleaseStore(io) })
+    expect(result.status).toBe(400)
+    expect(result.value).toEqual({ error: '发布单文件损坏或版本不支持，请先备份再处理' })
+  })
+
+  it('returns 500 JSON when load hits a non-ENOENT IO error', async () => {
+    const io = memoryIo()
+    io.readFile = async () => {
+      const err = new Error('EACCES') as NodeJS.ErrnoException
+      err.code = 'EACCES'
+      throw err
+    }
+    const result = await handleReleaseRequest({
+      method: 'GET',
+      pathname: '/snapshot',
+      workspace,
+    }, { ...setup().deps, store: new ReleaseStore(io) })
+    expect(result.status).toBe(500)
+    expect(result.value).toEqual({ error: '读取发布单失败' })
+  })
+
+  it('returns 500 JSON when save fails', async () => {
+    const io = memoryIo()
+    io.mkdir = async () => {
+      throw new Error('ENOSPC')
+    }
+    const result = await handleReleaseRequest({
+      method: 'POST',
+      pathname: '/envs',
+      workspace,
+      body: { name: '测试' },
+    }, { ...setup().deps, store: new ReleaseStore(io) })
+    expect(result.status).toBe(500)
+    expect(result.value).toEqual({ error: '写入发布单失败' })
+  })
+
+  it('returns 500 JSON when handleReleaseRequest hits an unexpected throw', async () => {
+    const result = await handleReleaseRequest({
+      method: 'GET',
+      pathname: '/snapshot',
+      workspace,
+    }, {
+      ...setup().deps,
+      store: {
+        async load() {
+          throw new Error('boom')
+        },
+        async save() {
+          throw new Error('boom')
+        },
+      } as unknown as ReleaseStore,
+    })
+    expect(result.status).toBe(500)
+    expect(result.value).toEqual({ error: '读取发布单失败' })
+  })
+})
+
+describe('registerReleaseRoutes', () => {
+  it('returns JSON 500 when the handler throws', async () => {
+    let handler: ((req: unknown, res: unknown) => Promise<void>) | undefined
+    const ctx = {
+      webServer: {
+        register(route: { handler: (req: unknown, res: unknown) => Promise<void> }) {
+          handler = route.handler
+          return () => {}
+        },
+      },
+    }
+    registerReleaseRoutes(ctx as never, setup().deps)
+
+    const chunks: string[] = []
+    const headers: unknown[] = []
+    const res = {
+      writeHead(status: number, value: unknown) {
+        headers.push([status, value])
+      },
+      end(data: string) {
+        chunks.push(data)
+      },
+    }
+    const req = {
+      method: 'GET',
+      url: 'http://[',
+      headers: { host: '127.0.0.1:3080' },
+      socket: { remoteAddress: '127.0.0.1' },
+      resume() {},
+    }
+    await handler!(req, res)
+    expect(headers[0]).toEqual([500, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    }])
+    expect(JSON.parse(chunks[0]!)).toEqual({ error: '读取发布单失败' })
   })
 })

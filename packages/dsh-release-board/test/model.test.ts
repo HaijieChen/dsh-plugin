@@ -121,6 +121,39 @@ describe('items', () => {
     expect(reopened.value.items[0]?.archivedAt).toBeUndefined()
   })
 
+  it('rejects unknown env.action and does not persist', () => {
+    const file = withEnv()
+    const added = addItem(file, {
+      id: 'i1',
+      now,
+      envId: 'e1',
+      type: 'env',
+      title: '开关',
+      env: { key: 'FLAG', action: 'delete' as 'set', value: '1' },
+    })
+    expect(added.ok).toBe(false)
+    expect(file.items).toEqual([])
+
+    const created = addItem(file, {
+      id: 'i1',
+      now,
+      envId: 'e1',
+      type: 'env',
+      title: '开关',
+      env: { key: 'FLAG', action: 'set', value: '1' },
+    })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+    const updated = updateItem(created.value, {
+      id: 'i1',
+      now: later,
+      env: { action: 'toggle' as 'set' },
+    })
+    expect(updated.ok).toBe(false)
+    expect(created.value.items[0]?.env?.action).toBe('set')
+    expect(created.value.items[0]?.env?.key).toBe('FLAG')
+  })
+
   it('update cannot change type or envId and rejects unknown item', () => {
     const file = withEnv()
     const added = addItem(file, {

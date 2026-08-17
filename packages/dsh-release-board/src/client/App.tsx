@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   archiveItem,
   createEnv,
@@ -24,7 +24,12 @@ const GROUPS: Array<{ type: ItemType; label: string }> = [
   { type: 'other', label: '其他' },
 ]
 
+const WORKSPACE_REQUIRED = '当前会话没有工作区，请先打开项目或配置 storePath'
 const NO_WORKSPACE = '当前会话没有工作区，请先打开项目或配置 storePath。打开项目后点刷新即可编辑发布单。'
+
+function isWorkspaceError(message: string): boolean {
+  return message === WORKSPACE_REQUIRED || message.startsWith(WORKSPACE_REQUIRED)
+}
 
 export function App(props: AppProps) {
   const [open, setOpen] = useState(() => props.controller.isOpen())
@@ -38,6 +43,8 @@ export function App(props: AppProps) {
   const [renameValue, setRenameValue] = useState('')
   const [editingId, setEditingId] = useState<string>()
   const [formEpoch, setFormEpoch] = useState(0)
+  const requestGen = useRef(0)
+  const seenWorkspace = useRef<string | undefined>(undefined)
 
   useEffect(() => props.controller.subscribe(() => {
     setOpen(props.controller.isOpen())
@@ -54,20 +61,29 @@ export function App(props: AppProps) {
 
   const load = useCallback(async (cwd?: string) => {
     const nextWorkspace = cwd ?? props.getWorkspace()
-    setWorkspace((prev) => {
-      if (prev !== nextWorkspace) setFile(undefined)
-      return nextWorkspace
-    })
+    const gen = ++requestGen.current
+    if (seenWorkspace.current !== nextWorkspace) {
+      seenWorkspace.current = nextWorkspace
+      setFile(undefined)
+    }
+    setWorkspace(nextWorkspace)
     setError(undefined)
-    if (!nextWorkspace) return
     setBusy(true)
     try {
       const snap = await fetchSnapshot(nextWorkspace)
+      if (gen !== requestGen.current) return
       applySnapshot(snap.file)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (gen !== requestGen.current) return
+      const message = err instanceof Error ? err.message : String(err)
+      if (isWorkspaceError(message)) {
+        setFile(undefined)
+        setError(NO_WORKSPACE)
+      } else {
+        setError(message)
+      }
     } finally {
-      setBusy(false)
+      if (gen === requestGen.current) setBusy(false)
     }
   }, [applySnapshot, props])
 
@@ -75,12 +91,8 @@ export function App(props: AppProps) {
     if (open) void load()
   }, [open, load])
 
-  const runWrite = async (action: (cwd: string) => Promise<{ file: ReleaseFile }>): Promise<boolean> => {
+  const runWrite = async (action: (cwd?: string) => Promise<{ file: ReleaseFile }>): Promise<boolean> => {
     const cwd = workspace ?? props.getWorkspace()
-    if (!cwd) {
-      setError(NO_WORKSPACE)
-      return false
-    }
     setBusy(true)
     setError(undefined)
     try {
@@ -88,7 +100,13 @@ export function App(props: AppProps) {
       applySnapshot(snap.file)
       return true
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const message = err instanceof Error ? err.message : String(err)
+      if (isWorkspaceError(message)) {
+        setFile(undefined)
+        setError(NO_WORKSPACE)
+      } else {
+        setError(message)
+      }
       return false
     } finally {
       setBusy(false)
@@ -131,12 +149,12 @@ export function App(props: AppProps) {
         <button type="button" className="rb-btn" disabled={busy} onClick={() => { void load() }}>刷新</button>
         <button type="button" className="rb-btn" onClick={() => { props.controller.close() }}>关闭</button>
       </header>
-      {!workspace && (
+      {error === NO_WORKSPACE && !file && (
         <div className="rb-main">
           <p className="rb-hint">{NO_WORKSPACE}</p>
         </div>
       )}
-      {workspace && (
+      {(file || error !== NO_WORKSPACE) && (
         <div className="rb-body">
           <aside className="rb-envs">
             {(file?.environments ?? []).map(env => (
@@ -220,8 +238,8 @@ export function App(props: AppProps) {
             </button>
           </aside>
           <main className="rb-main">
-            {error && <p className="rb-error">{error}</p>}
-            {!file && busy && <p className="rb-hint">加载中…</p>}
+            {error && error !== NO_WORKSPACE && <p className="rb-error">{error}</p>}
+            {!file && !error && <p className="rb-hint">加载中…</p>}
             {file && !selectedEnv && <p className="rb-empty">还没有环境，请先在左侧新建。</p>}
             {selectedEnv && (
               <>

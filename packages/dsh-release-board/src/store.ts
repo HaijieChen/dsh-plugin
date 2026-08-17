@@ -3,7 +3,8 @@ import { EMPTY_FILE, parseReleaseFile } from './model.ts'
 import type { ModelResult, ReleaseFile } from './types.ts'
 
 const LOAD_ERROR = '发布单文件损坏或版本不支持，请先备份再处理'
-const SAVE_ERROR = '写入发布单失败'
+export const LOAD_IO_ERROR = '读取发布单失败'
+export const SAVE_ERROR = '写入发布单失败'
 const FILE_MODE = 0o600
 
 export interface StoreIo {
@@ -27,7 +28,7 @@ export class ReleaseStore {
       text = await this.io.readFile(filePath)
     } catch (error) {
       if (isEnoent(error)) return { ok: true, value: EMPTY_FILE }
-      throw error
+      return { ok: false, error: LOAD_IO_ERROR }
     }
     if (text.trim() === '') return { ok: true, value: EMPTY_FILE }
     try {

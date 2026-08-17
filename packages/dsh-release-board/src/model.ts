@@ -154,9 +154,13 @@ function parseSql(raw: unknown): { statement: string; database?: string } | unde
   return sql
 }
 
+function isEnvAction(value: unknown): value is EnvAction {
+  return value === 'set' || value === 'unset'
+}
+
 function parseEnvPayload(raw: unknown): { key: string; value?: string; action: EnvAction } | undefined {
   if (!isRecord(raw) || !isString(raw.key)) return undefined
-  if (raw.action !== 'set' && raw.action !== 'unset') return undefined
+  if (!isEnvAction(raw.action)) return undefined
   const env: { key: string; value?: string; action: EnvAction } = { key: raw.key, action: raw.action }
   if (raw.value !== undefined) {
     if (!isString(raw.value)) return undefined
@@ -250,7 +254,8 @@ export function addItem(file: ReleaseFile, input: {
   } else if (input.type === 'env') {
     const key = trimName(input.env?.key ?? '')
     if (!key) return err('环境变量名不能为空')
-    const action: EnvAction = input.env?.action ?? 'set'
+    const action = input.env?.action ?? 'set'
+    if (!isEnvAction(action)) return err('环境变量操作无效')
     if (action === 'set' && typeof input.env?.value !== 'string') return err('set 操作必须提供 value')
     item.env = { key, action }
     if (input.env?.value !== undefined) item.env.value = input.env.value
@@ -308,7 +313,10 @@ export function updateItem(file: ReleaseFile, input: {
       if (!key) return err('环境变量名不能为空')
       env.key = key
     }
-    if (input.env.action !== undefined) env.action = input.env.action
+    if (input.env.action !== undefined) {
+      if (!isEnvAction(input.env.action)) return err('环境变量操作无效')
+      env.action = input.env.action
+    }
     if (input.env.value !== undefined) env.value = input.env.value
     if (env.action === 'set' && typeof env.value !== 'string') return err('set 操作必须提供 value')
     next.env = env

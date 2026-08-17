@@ -49,6 +49,17 @@ describe('ReleaseStore', () => {
     expect(loaded.ok).toBe(false)
   })
 
+  it('returns a read failure instead of throwing on non-ENOENT IO', async () => {
+    const io = memoryIo()
+    io.readFile = async () => {
+      const err = new Error('EACCES') as NodeJS.ErrnoException
+      err.code = 'EACCES'
+      throw err
+    }
+    const store = new ReleaseStore(io)
+    await expect(store.load('/x.json')).resolves.toEqual({ ok: false, error: '读取发布单失败' })
+  })
+
   it('saves with mode 0o600 via temp rename', async () => {
     const io = memoryIo()
     const store = new ReleaseStore(io)

@@ -6,6 +6,7 @@ import {
   parseHostMenu,
   type HostMenuRow,
 } from './prompt.ts'
+import { openPtySession } from './pty.ts'
 import { expandHome, type ConfigStore } from './store.ts'
 import type { InteractHost, SessionStatus } from './types.ts'
 
@@ -85,7 +86,7 @@ export class SessionHub {
   constructor(opts: {
     store: ConfigStore
     ask: AskUser
-    openIo: (host: InteractHost) => Promise<SessionIo>
+    openIo?: (host: InteractHost) => Promise<SessionIo>
     now?: () => number
     idleMs?: number
     smsTimeoutMs?: number
@@ -95,7 +96,7 @@ export class SessionHub {
   }) {
     this.store = opts.store
     this.ask = opts.ask
-    this.openIo = opts.openIo
+    this.openIo = opts.openIo ?? ((host) => this.openDefaultIo(host))
     this.now = opts.now ?? Date.now
     this.idleMs = opts.idleMs ?? DEFAULT_IDLE_MS
     this.smsTimeoutMs = opts.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS
@@ -229,6 +230,20 @@ export class SessionHub {
   dispose(): void {
     clearInterval(this.sweeper)
     for (const session of [...this.sessions.values()]) this.drop(session)
+  }
+
+  private openDefaultIo(host: InteractHost): Promise<SessionIo> {
+    return openPtySession(host, {
+      onKeyboardInteractive: async (prompts) => {
+        const answers: string[] = []
+        for (const prompt of prompts) {
+          const kind = classifyPrompt(prompt)
+          if (kind === 'sms' || kind === 'sms-retry') answers.push(await this.ask.sms(prompt))
+          else answers.push('')
+        }
+        return answers
+      },
+    })
   }
 
   private async handshake(

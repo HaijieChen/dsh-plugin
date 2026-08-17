@@ -120,10 +120,10 @@ export class SessionHub {
 
     if (this.locks.has(alias)) return fail(alias, 'alias is busy')
 
-    if (options?.reset) this.close({ alias })
-
     const keyPath = expandHome(host.keyPath)
     if (!existsSync(keyPath)) return fail(alias, `private key not found: ${keyPath}`)
+
+    if (options?.reset) this.close({ alias })
 
     this.locks.add(alias)
     const sessionId = `s${this.nextId++}`
@@ -164,21 +164,24 @@ export class SessionHub {
     }
 
     this.locks.add(session.alias)
+    session.lastUsed = this.now()
     try {
       const offset = session.io.readSince(0).length
       session.io.write(command.endsWith('\n') ? command : `${command}\n`)
       const deadline = Date.now() + (timeoutMs ?? this.execTimeoutMs)
       while (Date.now() < deadline) {
         const delta = this.cap(session.io.readSince(offset))
-        if (detectShellPrompt(delta) && hasNewlineBesidesEcho(delta)) {
+        if (detectShellPrompt(delta)) {
           session.lastUsed = this.now()
           session.readOffset = offset + delta.length
           return { ok: true, timedOut: false, stdout: stripTrailingPrompt(delta) }
         }
         await sleep(this.waitSliceMs)
       }
+      const stdout = this.cap(session.io.readSince(offset))
       session.lastUsed = this.now()
-      return { ok: false, timedOut: true, stdout: this.cap(session.io.readSince(offset)) }
+      session.readOffset = offset + stdout.length
+      return { ok: false, timedOut: true, stdout }
     } finally {
       this.locks.delete(session.alias)
     }
@@ -243,7 +246,7 @@ export class SessionHub {
 
       if (kind === 'sms' || kind === 'sms-retry') {
         session.status = 'awaiting-sms'
-        if (kind === 'sms-retry' && smsAttempts >= MAX_SMS_ATTEMPTS) {
+        if (smsAttempts >= MAX_SMS_ATTEMPTS) {
           this.drop(session, 'SMS verification failed')
           return fail(session.alias, 'SMS verification failed', session.sessionId)
         }
@@ -312,6 +315,7 @@ export class SessionHub {
   private sweepIdle(): void {
     const now = this.now()
     for (const session of [...this.sessions.values()]) {
+      if (this.locks.has(session.alias)) continue
       if (session.status === 'ready' && now - session.lastUsed > this.idleMs) {
         this.drop(session, 'idle timeout')
       }
@@ -395,12 +399,6 @@ function recentWindow(text: string): string {
   const lines = sliced.split(/\r?\n/)
   if (lines.length <= RECENT_LINES) return sliced
   return lines.slice(-RECENT_LINES).join('\n')
-}
-
-function hasNewlineBesidesEcho(delta: string): boolean {
-  const first = delta.indexOf('\n')
-  if (first < 0) return false
-  return delta.indexOf('\n', first + 1) !== -1
 }
 
 function stripTrailingPrompt(delta: string): string {

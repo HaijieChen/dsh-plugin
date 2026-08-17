@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -16,6 +16,10 @@ function scriptedIo(): SessionIo {
         buffer += '\nme@web:~$ '
       } else if (data === 'whoami\n') {
         buffer += '\nroot\nme@web:~$ '
+      } else if (data === 'true\n') {
+        buffer += '\nme@web:~$ '
+      } else if (data === 'hang\n') {
+        buffer += 'partial-output'
       } else if (data === '000\n') {
         buffer += '验证码错误，请重新输入'
       }
@@ -65,12 +69,16 @@ describe('SessionHub', () => {
     while (hubs.length > 0) hubs.pop()?.dispose()
   })
 
-  function makeHub(ask: AskUser): SessionHub {
+  function makeHub(
+    ask: AskUser,
+    extra?: Partial<ConstructorParameters<typeof SessionHub>[0]>,
+  ): SessionHub {
     const hub = new SessionHub({
       store: tempStore(),
       ask,
       openIo: async () => scriptedIo(),
       waitSliceMs: 50,
+      ...extra,
     })
     hubs.push(hub)
     return hub
@@ -201,5 +209,99 @@ describe('SessionHub', () => {
     const closed = hub.close({ alias: 'b1' })
     expect(closed.ok).toBe(true)
     expect(hub.list()).toEqual([])
+  })
+
+  it('closes after three SMS asks that never leave the SMS prompt', async () => {
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write() {
+        buffer += '请输入短信验证码:'
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const ask = queuedAsk(['111', '222', '333', '444', '555'], ['1'])
+    const hub = makeHub(ask, { openIo: async () => io })
+    const result = await hub.connect('b1')
+    expect(ask.smsCalls).toBe(3)
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('closed')
+    expect(hub.list()).toEqual([])
+  })
+
+  it('exec true completes on the next prompt without a second newline', async () => {
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, { execTimeoutMs: 200 })
+    await hub.connect('b1')
+    const result = await hub.exec({ alias: 'b1' }, 'true')
+    expect(result.ok).toBe(true)
+    expect(result.timedOut).toBe(false)
+  })
+
+  it('does not sweep a ready session while exec is in flight', async () => {
+    let now = 10_000
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n[1] test-enapi  115.227.41.21\n[2] other  10.0.0.2\n请选择主机:'
+        } else if (data === '1\n') {
+          buffer += '\nme@web:~$ '
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, {
+      openIo: async () => io,
+      now: () => now,
+      idleMs: 40,
+      waitSliceMs: 10,
+      execTimeoutMs: 400,
+    })
+    await hub.connect('b1')
+    const pending = hub.exec({ alias: 'b1' }, 'sleep', 300)
+    now += 1_000
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(hub.list()).toHaveLength(1)
+    buffer += '\nme@web:~$ '
+    const result = await pending
+    expect(result.ok).toBe(true)
+  })
+
+  it('advances readOffset on exec timeout so later read does not replay', async () => {
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, { execTimeoutMs: 80 })
+    await hub.connect('b1')
+    const result = await hub.exec({ alias: 'b1' }, 'hang', 80)
+    expect(result.ok).toBe(false)
+    expect(result.timedOut).toBe(true)
+    expect(result.stdout).toContain('partial-output')
+    const later = hub.read({ alias: 'b1' })
+    expect(later.ok).toBe(true)
+    expect(later.stdout).toBe('')
+  })
+
+  it('checks the key file exists before reset closes the live session', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, { store })
+    const first = await hub.connect('b1')
+    expect(first.ok).toBe(true)
+    unlinkSync(keyPath)
+    const reset = await hub.connect('b1', { reset: true })
+    expect(reset.ok).toBe(false)
+    expect(reset.error).toMatch(/private key not found/)
+    expect(hub.list()).toHaveLength(1)
+    expect(hub.list()[0]?.sessionId).toBe(first.sessionId)
   })
 })

@@ -1,5 +1,6 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { GuiConnect } from './gui-connect.ts'
 import type { SessionHub } from './session.ts'
 import type { ConfigStore } from './store.ts'
 
@@ -28,7 +29,7 @@ function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T)
   return result
 }
 
-export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition[] {
+export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnect): ToolDefinition[] {
   const list = defineTool({
     name: 'sshx_list',
     description: 'List configured bastion hosts (alias, host, user, keyReady). No key material. Use sshx_connect after sshx_add.',
@@ -149,6 +150,13 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
     },
     async execute(args, exec) {
       try {
+        if (gui !== undefined) {
+          return await gui.connect(args.alias, {
+            target: args.target,
+            reset: args.reset,
+            signal: exec.signal,
+          })
+        }
         return await hub.connect(args.alias, {
           target: args.target,
           reset: args.reset,

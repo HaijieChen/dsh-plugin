@@ -1,0 +1,3 @@
+- insert:
+    - id: release-board
+      name: dsh-release-board

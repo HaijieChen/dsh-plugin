@@ -42,6 +42,7 @@ export function openPtySession(
     const client = new Client()
     const signal = hooks?.signal
     let settled = false
+    let remoteClose: (() => void) | undefined
 
     const fail = (err: unknown) => {
       if (settled) return
@@ -65,7 +66,20 @@ export function openPtySession(
     }
     signal?.addEventListener('abort', onAbort, { once: true })
 
+    const notifyRemoteClose = () => {
+      remoteClose?.()
+    }
+
+    const bumpReadyTimeout = (ms: number) => {
+      const timed = client as SshClient & { _readyTimeout?: ReturnType<typeof setTimeout> }
+      if (timed._readyTimeout !== undefined) clearTimeout(timed._readyTimeout)
+      timed._readyTimeout = setTimeout(() => {
+        fail(new Error('Timed out while waiting for handshake'))
+      }, ms)
+    }
+
     client.on('keyboard-interactive', (_name, _instructions, _lang, prompts: Prompt[], finish) => {
+      bumpReadyTimeout(DEFAULT_READY_TIMEOUT_MS + (hooks?.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS))
       const texts = prompts.map((prompt) => prompt.prompt)
       const sms = texts.some((text) => {
         const kind = classifyPrompt(text)
@@ -92,7 +106,16 @@ export function openPtySession(
         stream.on('data', (chunk: Buffer | string) => {
           buffer += chunk.toString()
         })
-        stream.on('error', fail)
+        stream.on('error', (streamErr: Error) => {
+          if (!settled) fail(streamErr)
+          else notifyRemoteClose()
+        })
+        stream.on('close', () => {
+          if (settled) notifyRemoteClose()
+        })
+        stream.on('end', () => {
+          if (settled) notifyRemoteClose()
+        })
         if (settled) return
         settled = true
         signal?.removeEventListener('abort', onAbort)
@@ -115,15 +138,24 @@ export function openPtySession(
               // ignore
             }
           },
+          onClose(handler) {
+            remoteClose = handler
+          },
         })
       })
     })
 
-    client.on('error', fail)
-    const readyTimeout = hooks?.onKeyboardInteractive
-      ? DEFAULT_READY_TIMEOUT_MS + (hooks.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS)
-      : DEFAULT_READY_TIMEOUT_MS
-    client.connect(buildConnectConfig(host, readyTimeout))
+    client.on('error', (err) => {
+      if (!settled) fail(err)
+      else notifyRemoteClose()
+    })
+    client.on('close', () => {
+      if (settled) notifyRemoteClose()
+    })
+    client.on('end', () => {
+      if (settled) notifyRemoteClose()
+    })
+    client.connect(buildConnectConfig(host, DEFAULT_READY_TIMEOUT_MS))
   })
 }
 

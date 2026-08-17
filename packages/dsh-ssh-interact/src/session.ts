@@ -19,6 +19,7 @@ export interface SessionIo {
   write(data: string): void
   readSince(offset: number): string
   close(): void
+  onClose?(handler: () => void): void
 }
 
 export interface LiveSession {
@@ -56,6 +57,7 @@ interface SessionRecord {
   io: SessionIo
   lastUsed: number
   readOffset: number
+  handshakeConsumed: number
 }
 
 const HANDSHAKE_MS = 15_000
@@ -79,6 +81,7 @@ export class SessionHub {
   private readonly idleMs: number
   private readonly smsTimeoutMs: number
   private readonly execTimeoutMs: number
+  private readonly handshakeTimeoutMs: number
   private readonly maxOutputBytes: number
   private readonly waitSliceMs: number
   private readonly sessions = new Map<string, SessionRecord>()
@@ -94,6 +97,7 @@ export class SessionHub {
     idleMs?: number
     smsTimeoutMs?: number
     execTimeoutMs?: number
+    handshakeTimeoutMs?: number
     maxOutputBytes?: number
     waitSliceMs?: number
   }) {
@@ -104,6 +108,7 @@ export class SessionHub {
     this.idleMs = opts.idleMs ?? DEFAULT_IDLE_MS
     this.smsTimeoutMs = opts.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS
     this.execTimeoutMs = opts.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS
+    this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? HANDSHAKE_MS
     this.maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT
     this.waitSliceMs = opts.waitSliceMs ?? DEFAULT_WAIT_SLICE_MS
     this.sweeper = setInterval(() => this.sweepIdle(), this.idleMs / 4)
@@ -118,8 +123,8 @@ export class SessionHub {
     if (!host) return fail(alias, 'alias not found — use sshx_add')
 
     if (!options?.reset) {
-      const existing = this.findReady(alias)
-      if (existing) return toConnectResult(existing, true)
+      const existing = this.findLive(alias)
+      if (existing?.status === 'ready') return toConnectResult(existing, true)
     }
 
     if (this.locks.has(alias)) return fail(alias, 'alias is busy')
@@ -128,6 +133,20 @@ export class SessionHub {
     if (!existsSync(keyPath)) return fail(alias, `private key not found: ${keyPath}`)
 
     if (options?.reset) this.close({ alias })
+
+    if (!options?.reset) {
+      const existing = this.findLive(alias)
+      if (existing) {
+        this.locks.add(alias)
+        try {
+          return await this.handshake(existing, host, options)
+        } catch (err) {
+          return this.failLive(existing, errorMessage(err))
+        } finally {
+          this.locks.delete(alias)
+        }
+      }
+    }
 
     this.locks.add(alias)
     const sessionId = `s${this.nextId++}`
@@ -141,8 +160,10 @@ export class SessionHub {
         io,
         lastUsed: this.now(),
         readOffset: 0,
+        handshakeConsumed: 0,
       }
       this.sessions.set(sessionId, session)
+      this.watchRemoteClose(session)
       return await this.handshake(session, host, options)
     } catch (err) {
       const message = errorMessage(err)
@@ -157,9 +178,15 @@ export class SessionHub {
     ref: { alias?: string; sessionId?: string },
     command: string,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<ExecResult> {
     const session = this.resolveOne(ref)
-    if (!session) return { ok: false, timedOut: false, stdout: '', error: 'session not found' }
+    if (!session) {
+      return { ok: false, timedOut: false, stdout: '', error: reconnectHint('session not found') }
+    }
+    if (session.status === 'closed') {
+      return { ok: false, timedOut: false, stdout: '', error: reconnectHint('session is closed') }
+    }
     if (session.status !== 'ready') {
       return { ok: false, timedOut: false, stdout: '', error: `session is ${session.status}` }
     }
@@ -169,42 +196,57 @@ export class SessionHub {
 
     this.locks.add(session.alias)
     session.lastUsed = this.now()
+    const offset = session.io.readSince(0).length
     try {
-      const offset = session.io.readSince(0).length
       session.io.write(command.endsWith('\n') ? command : `${command}\n`)
       const deadline = Date.now() + (timeoutMs ?? this.execTimeoutMs)
       while (Date.now() < deadline) {
+        if (signal?.aborted) throw abortError(signal)
         const delta = this.cap(session.io.readSince(offset))
         if (detectShellPrompt(delta)) {
           session.lastUsed = this.now()
           session.readOffset = offset + delta.length
           return { ok: true, timedOut: false, stdout: stripTrailingPrompt(delta) }
         }
-        await sleep(this.waitSliceMs)
+        await sleep(this.waitSliceMs, signal)
       }
       const stdout = this.cap(session.io.readSince(offset))
       session.lastUsed = this.now()
       session.readOffset = offset + stdout.length
       return { ok: false, timedOut: true, stdout }
+    } catch (err) {
+      const stdout = this.cap(session.io.readSince(offset))
+      session.lastUsed = this.now()
+      session.readOffset = offset + stdout.length
+      return { ok: false, timedOut: false, stdout, error: errorMessage(err) }
     } finally {
       this.locks.delete(session.alias)
     }
   }
 
-  send(ref: { alias?: string; sessionId?: string }, data: string): { ok: boolean; error?: string } {
+  async send(
+    ref: { alias?: string; sessionId?: string },
+    data: string,
+  ): Promise<{ ok: boolean; error?: string }> {
     const session = this.resolveOne(ref)
-    if (!session) return { ok: false, error: 'session not found' }
+    if (!session) return { ok: false, error: reconnectHint('session not found') }
+    if (session.status === 'closed') return { ok: false, error: reconnectHint('session is closed') }
     session.io.write(data)
     session.lastUsed = this.now()
+    if (isHandshakeStatus(session.status)) await this.advanceLive(session)
     return { ok: true }
   }
 
-  read(ref: { alias?: string; sessionId?: string }): { ok: boolean; stdout: string; error?: string } {
+  async read(
+    ref: { alias?: string; sessionId?: string },
+  ): Promise<{ ok: boolean; stdout: string; error?: string }> {
     const session = this.resolveOne(ref)
-    if (!session) return { ok: false, stdout: '', error: 'session not found' }
+    if (!session) return { ok: false, stdout: '', error: reconnectHint('session not found') }
+    if (session.status === 'closed') return { ok: false, stdout: '', error: reconnectHint('session is closed') }
     const stdout = this.cap(session.io.readSince(session.readOffset))
     session.readOffset += stdout.length
     session.lastUsed = this.now()
+    if (isHandshakeStatus(session.status)) await this.advanceLive(session)
     return { ok: true, stdout }
   }
 
@@ -260,11 +302,18 @@ export class SessionHub {
     host: InteractHost,
     options?: { target?: string; reset?: boolean; signal?: AbortSignal },
   ): Promise<ConnectResult> {
-    let consumed = 0
+    let consumed = session.handshakeConsumed
     let smsAttempts = 0
+    let nextTimeout = this.handshakeTimeoutMs
 
     while (true) {
-      const kind = await this.waitForPrompt(session, consumed, options?.signal)
+      let kind: 'sms' | 'sms-retry' | 'menu' | 'shell'
+      try {
+        kind = await this.waitForPrompt(session, consumed, options?.signal, nextTimeout)
+      } catch (err) {
+        return this.failLive(session, errorMessage(err))
+      }
+      nextTimeout = this.handshakeTimeoutMs
       const screen = session.io.readSince(0)
       const recent = recentWindow(session.io.readSince(consumed))
 
@@ -276,6 +325,7 @@ export class SessionHub {
         }
         const code = await this.ask.sms(recent, this.smsSignal(options?.signal))
         consumed = screen.length
+        session.handshakeConsumed = consumed
         session.io.write(`${code}\n`)
         smsAttempts++
         continue
@@ -285,11 +335,14 @@ export class SessionHub {
         session.status = 'awaiting-host'
         const rows = parseHostMenu(screen)
         if (rows.length === 0) {
+          session.handshakeConsumed = screen.length
+          session.lastError = 'host menu not parsed'
           return {
             ok: false,
             sessionId: session.sessionId,
             alias: session.alias,
             status: 'awaiting-host',
+            error: 'host menu not parsed',
             screen,
           }
         }
@@ -305,7 +358,9 @@ export class SessionHub {
           session.target = resolveChosenTarget(rows, answer)
         }
         consumed = screen.length
+        session.handshakeConsumed = consumed
         session.io.write(`${answer}\n`)
+        nextTimeout = this.execTimeoutMs
         continue
       }
 
@@ -320,8 +375,9 @@ export class SessionHub {
     session: SessionRecord,
     consumed: number,
     signal?: AbortSignal,
+    timeoutMs = this.handshakeTimeoutMs,
   ): Promise<'sms' | 'sms-retry' | 'menu' | 'shell'> {
-    const deadline = Date.now() + HANDSHAKE_MS
+    const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       if (signal?.aborted) throw abortError(signal)
       const kind = classifyPrompt(recentWindow(session.io.readSince(consumed)))
@@ -329,6 +385,48 @@ export class SessionHub {
       await sleep(this.waitSliceMs, signal)
     }
     throw new Error('handshake timeout')
+  }
+
+  private async advanceLive(session: SessionRecord): Promise<void> {
+    const timeout = session.status === 'awaiting-host' ? this.execTimeoutMs : this.handshakeTimeoutMs
+    try {
+      const kind = await this.waitForPrompt(session, session.handshakeConsumed, undefined, timeout)
+      if (kind === 'shell') {
+        session.status = 'ready'
+        session.lastUsed = this.now()
+        session.readOffset = session.io.readSince(0).length
+      } else if (kind === 'menu') {
+        session.status = 'awaiting-host'
+      } else {
+        session.status = 'awaiting-sms'
+      }
+    } catch {
+      // keep the live handshake session for another send/read/connect
+    }
+  }
+
+  private watchRemoteClose(session: SessionRecord): void {
+    session.io.onClose?.(() => {
+      if (session.status === 'closed') return
+      this.drop(session, 'remote disconnect')
+    })
+  }
+
+  private failLive(session: SessionRecord, message: string): ConnectResult {
+    if (session.status === 'awaiting-host' || session.status === 'awaiting-sms') {
+      session.lastError = message
+      const result: ConnectResult = {
+        ok: false,
+        sessionId: session.sessionId,
+        alias: session.alias,
+        status: session.status,
+        error: message,
+        screen: session.io.readSince(0),
+      }
+      return result
+    }
+    this.drop(session, message)
+    return fail(session.alias, message, session.sessionId)
   }
 
   private smsSignal(user?: AbortSignal): AbortSignal {
@@ -340,15 +438,16 @@ export class SessionHub {
     const now = this.now()
     for (const session of [...this.sessions.values()]) {
       if (this.locks.has(session.alias)) continue
-      if (session.status === 'ready' && now - session.lastUsed > this.idleMs) {
+      if (session.status === 'closed') continue
+      if (now - session.lastUsed > this.idleMs) {
         this.drop(session, 'idle timeout')
       }
     }
   }
 
-  private findReady(alias: string): SessionRecord | undefined {
+  private findLive(alias: string): SessionRecord | undefined {
     for (const session of this.sessions.values()) {
-      if (session.alias === alias && session.status === 'ready') return session
+      if (session.alias === alias && session.status !== 'closed') return session
     }
   }
 
@@ -398,6 +497,14 @@ function toConnectResult(session: SessionRecord, ok: boolean): ConnectResult {
   if (session.target !== undefined) result.target = session.target
   if (session.lastError !== undefined) result.error = session.lastError
   return result
+}
+
+function isHandshakeStatus(status: SessionStatus): boolean {
+  return status === 'connecting' || status === 'awaiting-sms' || status === 'awaiting-host'
+}
+
+function reconnectHint(prefix: string): string {
+  return `${prefix} — reconnect with sshx_connect`
 }
 
 function fail(alias: string, error: string, sessionId?: string): ConnectResult {

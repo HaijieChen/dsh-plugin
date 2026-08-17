@@ -282,7 +282,7 @@ describe('SessionHub', () => {
     expect(result.ok).toBe(false)
     expect(result.timedOut).toBe(true)
     expect(result.stdout).toContain('partial-output')
-    const later = hub.read({ alias: 'b1' })
+    const later = await hub.read({ alias: 'b1' })
     expect(later.ok).toBe(true)
     expect(later.stdout).toBe('')
   })
@@ -317,5 +317,186 @@ describe('SessionHub', () => {
     expect(reset.error).toMatch(/private key not found/)
     expect(hub.list()).toHaveLength(1)
     expect(hub.list()[0]?.sessionId).toBe(first.sessionId)
+  })
+
+  it('0-row menu keeps the session; send index then exec works', async () => {
+    let buffer = '请输入短信验证码:'
+    let opens = 0
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        } else if (data === '1\n') {
+          buffer += '\nme@web:~$ '
+        } else if (data === 'whoami\n') {
+          buffer += '\nroot\nme@web:~$ '
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, {
+      openIo: async () => {
+        opens++
+        return io
+      },
+    })
+    const first = await hub.connect('b1')
+    expect(first.ok).toBe(false)
+    expect(first.status).toBe('awaiting-host')
+    expect(first.sessionId).toBeTruthy()
+    expect(hub.list()).toHaveLength(1)
+    expect(hub.list()[0]?.status).toBe('awaiting-host')
+    expect(opens).toBe(1)
+
+    const sent = await hub.send({ sessionId: first.sessionId }, '1\n')
+    expect(sent.ok).toBe(true)
+    expect(hub.list()[0]?.status).toBe('ready')
+
+    const result = await hub.exec({ sessionId: first.sessionId }, 'whoami')
+    expect(result.ok).toBe(true)
+    expect(result.stdout).toContain('root')
+    expect(opens).toBe(1)
+  })
+
+  it('connect without reset resumes awaiting-host instead of opening a second PTY', async () => {
+    let buffer = '请输入短信验证码:'
+    let opens = 0
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, {
+      openIo: async () => {
+        opens++
+        return io
+      },
+    })
+    const first = await hub.connect('b1')
+    expect(first.status).toBe('awaiting-host')
+    expect(opens).toBe(1)
+
+    buffer += '\nme@web:~$ '
+    const second = await hub.connect('b1')
+    expect(second.ok).toBe(true)
+    expect(second.sessionId).toBe(first.sessionId)
+    expect(second.status).toBe('ready')
+    expect(opens).toBe(1)
+  })
+
+  it('remote IO close marks the session closed and later ops hint reconnect', async () => {
+    let closer: (() => void) | undefined
+    const base = scriptedIo()
+    const io = {
+      write: (data: string) => base.write(data),
+      readSince: (offset: number) => base.readSince(offset),
+      close() {},
+      onClose(handler: () => void) {
+        closer = handler
+      },
+    } as SessionIo
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, { openIo: async () => io })
+    const connected = await hub.connect('b1')
+    expect(connected.ok).toBe(true)
+    closer?.()
+
+    const exec = await hub.exec({ alias: 'b1' }, 'whoami')
+    expect(exec.ok).toBe(false)
+    expect(exec.error).toMatch(/reconnect|sshx_connect/i)
+
+    const sent = await hub.send({ alias: 'b1' }, 'x')
+    expect(sent.ok).toBe(false)
+    expect(sent.error).toMatch(/reconnect|sshx_connect/i)
+
+    const read = await hub.read({ alias: 'b1' })
+    expect(read.ok).toBe(false)
+    expect(read.error).toMatch(/reconnect|sshx_connect/i)
+  })
+
+  it('waits longer than the first-prompt timeout after a menu selection', async () => {
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n[1] test-enapi  115.227.41.21\n请选择主机:'
+        } else if (data === '1\n') {
+          setTimeout(() => {
+            buffer += '\nme@web:~$ '
+          }, 80)
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, {
+      openIo: async () => io,
+      waitSliceMs: 10,
+      handshakeTimeoutMs: 30,
+      execTimeoutMs: 300,
+    })
+    const result = await hub.connect('b1')
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('ready')
+  })
+
+  it('exec abort signal stops the poll loop and releases the alias lock', async () => {
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, { execTimeoutMs: 5_000, waitSliceMs: 10 })
+    await hub.connect('b1')
+    const ac = new AbortController()
+    const started = Date.now()
+    const pending = hub.exec({ alias: 'b1' }, 'hang', 30_000, ac.signal)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    ac.abort()
+    const aborted = await pending
+    expect(aborted.ok).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    const again = await hub.exec({ alias: 'b1' }, 'whoami')
+    expect(again.ok).toBe(true)
+    expect(again.stdout).toContain('root')
+  })
+
+  it('sweeps idle awaiting-host leftovers', async () => {
+    let now = 1_000
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, {
+      openIo: async () => io,
+      now: () => now,
+      idleMs: 40,
+      waitSliceMs: 10,
+    })
+    const first = await hub.connect('b1')
+    expect(first.status).toBe('awaiting-host')
+    expect(hub.list()).toHaveLength(1)
+    now += 1_000
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    expect(hub.list()).toEqual([])
   })
 })

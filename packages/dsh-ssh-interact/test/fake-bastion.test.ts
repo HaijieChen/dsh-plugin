@@ -311,4 +311,45 @@ describe('fake bastion', () => {
     expect(connected.status).toBe('ready')
     expect(connected.error ?? '').not.toMatch(/timed out|timeout/i)
   }, 40_000)
+
+  it('silent TCP host fails around 15s even with an SMS hook installed', async () => {
+    const { createServer } = await import('node:net')
+    const sockets: Array<{ destroy: () => void }> = []
+    const server = createServer((socket) => {
+      sockets.push(socket)
+      socket.pause()
+    })
+    closers.push(
+      () =>
+        new Promise((done, fail) => {
+          for (const socket of sockets) socket.destroy()
+          server.close((err) => (err ? fail(err) : done()))
+        }),
+    )
+    const port = await new Promise<number>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        resolve((server.address() as AddressInfo).port)
+      })
+    })
+    const host = {
+      alias: 'b1',
+      host: '127.0.0.1',
+      port,
+      user: 'me',
+      keyPath: writeClientKey(),
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const started = Date.now()
+    await expect(
+      openPtySession(host, {
+        onKeyboardInteractive: async () => ['123456'],
+        smsTimeoutMs: 180_000,
+      }),
+    ).rejects.toThrow()
+    const elapsed = Date.now() - started
+    expect(elapsed).toBeGreaterThan(8_000)
+    expect(elapsed).toBeLessThan(25_000)
+  }, 30_000)
 })

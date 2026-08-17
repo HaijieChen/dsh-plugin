@@ -13,6 +13,21 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+function screenExcerpt(screen: string): string {
+  const lines = screen.split(/\r?\n/)
+  const clipped = lines.length > 20 ? lines.slice(-20).join('\n') : screen
+  return clipped.length > 800 ? clipped.slice(-800) : clipped
+}
+
+function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T): T {
+  if (result.ok || result.error === undefined) return result
+  if (/sshx_connect/.test(result.error)) return result
+  if (result.error === 'session not found' || /closed/i.test(result.error)) {
+    return { ...result, error: `${result.error} — reconnect with sshx_connect` }
+  }
+  return result
+}
+
 export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition[] {
   const list = defineTool({
     name: 'sshx_list',
@@ -122,7 +137,12 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
         },
       },
       render(_args, value) {
-        if (!value.ok) return text(`connect failed: ${value.error ?? 'unknown error'}`)
+        if (!value.ok) {
+          const reason = value.error
+            ?? (value.status === 'awaiting-host' ? 'host menu not parsed' : 'unknown error')
+          const screen = value.screen ? `\n${screenExcerpt(value.screen)}` : ''
+          return text(`connect failed: ${reason}${screen}`)
+        }
         const target = value.target ? ` ${value.target}` : ''
         return text(`connected ${value.alias} ${value.status}${target}`)
       },
@@ -169,17 +189,15 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
         return text(parts.join('\n') || (value.ok ? 'ok' : 'failed'))
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       try {
         const result = await hub.exec(
           { alias: args.alias, sessionId: args.sessionId },
           args.command,
           args.timeoutMs,
+          exec.signal,
         )
-        if (!result.ok && (result.error === 'session not found' || /closed/i.test(result.error ?? ''))) {
-          return { ...result, error: `${result.error} — reconnect with sshx_connect` }
-        }
-        return result
+        return withReconnectHint(result)
       } catch (err) {
         return { ok: false, timedOut: false, stdout: '', error: errorMessage(err) }
       }
@@ -208,7 +226,7 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
       },
     },
     async execute(args) {
-      return hub.send({ alias: args.alias, sessionId: args.sessionId }, args.data)
+      return withReconnectHint(await hub.send({ alias: args.alias, sessionId: args.sessionId }, args.data))
     },
   })
 
@@ -235,7 +253,7 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
       },
     },
     async execute(args) {
-      return hub.read({ alias: args.alias, sessionId: args.sessionId })
+      return withReconnectHint(await hub.read({ alias: args.alias, sessionId: args.sessionId }))
     },
   })
 

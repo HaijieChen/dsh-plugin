@@ -39,4 +39,52 @@ describe('ConfigStore', () => {
     store.upsert({ alias: 'a', host: 'h', user: 'u', keyPath: '/no/such/key' })
     expect(existsSync(path)).toBe(true)
   })
+
+  it('preserves passphrase and defaultTarget when a later upsert omits them', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const path = join(dir, 'dsh-ssh-interact.json')
+    const store = new ConfigStore(path, () => 1000)
+    store.upsert({
+      alias: 'b1',
+      host: 'bastion.example',
+      user: 'me',
+      keyPath: '/key',
+      passphrase: 'secret',
+      defaultTarget: '10.0.0.1',
+    })
+    store.upsert({
+      alias: 'b1',
+      host: 'other.example',
+      user: 'me',
+      keyPath: '/key',
+    })
+    const kept = store.find('b1')
+    expect(kept?.host).toBe('other.example')
+    expect(kept?.passphrase).toBe('secret')
+    expect(kept?.defaultTarget).toBe('10.0.0.1')
+  })
+
+  it('clears passphrase and defaultTarget when upsert passes empty string', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const store = new ConfigStore(join(dir, 'dsh-ssh-interact.json'), () => 1)
+    store.upsert({
+      alias: 'b1',
+      host: 'bastion.example',
+      user: 'me',
+      keyPath: '/key',
+      passphrase: 'secret',
+      defaultTarget: '10.0.0.1',
+    })
+    store.upsert({
+      alias: 'b1',
+      host: 'bastion.example',
+      user: 'me',
+      keyPath: '/key',
+      passphrase: '',
+      defaultTarget: '',
+    })
+    const cleared = store.find('b1')
+    expect(cleared?.passphrase).toBeUndefined()
+    expect(cleared?.defaultTarget).toBeUndefined()
+  })
 })

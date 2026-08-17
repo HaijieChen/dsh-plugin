@@ -195,4 +195,90 @@ describe('createTools', () => {
     expect(sent.ok).toBe(true)
     expect(read.ok).toBe(true)
   })
+
+  it('0-row menu connect render includes screen not unknown error', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n请选择主机:\n(unparsed menu)\n'
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const hub = new SessionHub({
+      store,
+      ask: queuedAsk(['123456'], ['1']),
+      openIo: async () => io,
+      waitSliceMs: 50,
+    })
+    hubs.push(hub)
+    const tools = createTools(hub, store)
+    const connect = tools.find((tool) => tool.name === 'sshx_connect')!
+    const value = await connect.execute({ alias: 'b1' }, runCtx())
+    const rendered = renderText(connect, { alias: 'b1' }, value)
+    expect(rendered).not.toMatch(/unknown error/i)
+    expect(rendered).toMatch(/请选择主机|\(unparsed menu\)/i)
+  })
+
+  it('sshx_exec abort releases the alias lock', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    let buffer = '请输入短信验证码:'
+    const io: SessionIo = {
+      write(data: string) {
+        if (data === '123456\n') {
+          buffer += '\n[1] test-enapi  115.227.41.21\n请选择主机:'
+        } else if (data === '1\n') {
+          buffer += '\nme@web:~$ '
+        } else if (data === 'whoami\n') {
+          buffer += '\nroot\nme@web:~$ '
+        }
+      },
+      readSince(offset: number) {
+        return buffer.slice(offset)
+      },
+      close() {},
+    }
+    const hub = new SessionHub({
+      store,
+      ask: queuedAsk(['123456'], ['1']),
+      openIo: async () => io,
+      waitSliceMs: 10,
+      execTimeoutMs: 5_000,
+    })
+    hubs.push(hub)
+    const tools = createTools(hub, store)
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
+    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    const ac = new AbortController()
+    const started = Date.now()
+    const pending = byName.sshx_exec!.execute(
+      { alias: 'b1', command: 'hang', timeoutMs: 30_000 },
+      { signal: ac.signal } as ToolRunContext,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    ac.abort()
+    const aborted = (await pending) as { ok: boolean }
+    expect(aborted.ok).toBe(false)
+    expect(Date.now() - started).toBeLessThan(1_000)
+    const again = (await byName.sshx_exec!.execute(
+      { alias: 'b1', command: 'whoami' },
+      runCtx(),
+    )) as { ok: boolean; stdout: string; error?: string }
+    expect(again.error ?? '').not.toMatch(/busy/i)
+    expect(again.ok).toBe(true)
+    expect(again.stdout).toContain('root')
+  })
 })

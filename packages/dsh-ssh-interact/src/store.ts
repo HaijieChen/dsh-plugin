@@ -59,8 +59,10 @@ export class ConfigStore {
       createdAt: existing?.createdAt ?? ts,
       updatedAt: ts,
     }
-    if (input.passphrase !== undefined) entry.passphrase = input.passphrase
-    if (input.defaultTarget !== undefined) entry.defaultTarget = input.defaultTarget
+    const passphrase = input.passphrase !== undefined ? input.passphrase : existing?.passphrase
+    if (passphrase !== undefined && passphrase !== '') entry.passphrase = passphrase
+    const defaultTarget = input.defaultTarget !== undefined ? input.defaultTarget : existing?.defaultTarget
+    if (defaultTarget !== undefined && defaultTarget !== '') entry.defaultTarget = defaultTarget
 
     if (index >= 0) file.hosts[index] = entry
     else file.hosts.push(entry)

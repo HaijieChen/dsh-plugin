@@ -1,5 +1,7 @@
 import type { HostMenuRow } from './prompt.ts'
-import type { AskUser } from './session.ts'
+import type { AskAgent, AskUser } from './session.ts'
+
+export type { AskAgent }
 
 export interface UserQuestionsHost {
   userQuestions: {
@@ -12,6 +14,7 @@ export interface UserQuestionsHost {
         options?: Array<{ label: string; description?: string }>
       }>
       signal?: AbortSignal
+      agent?: AskAgent
     }): Promise<{
       answers: Array<{ id: string; selected: string[]; custom?: string }>
     }>
@@ -20,7 +23,7 @@ export interface UserQuestionsHost {
 
 export function createAskUser(ctx: UserQuestionsHost): AskUser {
   return {
-    async sms(detail, signal) {
+    async sms(detail, signal, agent) {
       const result = await ctx.userQuestions.ask({
         questions: [
           {
@@ -31,6 +34,7 @@ export function createAskUser(ctx: UserQuestionsHost): AskUser {
           },
         ],
         signal,
+        agent,
       })
       const answer = result.answers.find((item) => item.id === 'sms') ?? result.answers[0]
       const custom = answer?.custom?.trim() ?? ''
@@ -39,7 +43,7 @@ export function createAskUser(ctx: UserQuestionsHost): AskUser {
       if (selected) return selected
       throw new Error('用户未提供验证码')
     },
-    async chooseHost(rows: HostMenuRow[], screen: string, signal) {
+    async chooseHost(rows: HostMenuRow[], screen: string, signal, agent) {
       const result = await ctx.userQuestions.ask({
         questions: [
           {
@@ -54,6 +58,7 @@ export function createAskUser(ctx: UserQuestionsHost): AskUser {
           },
         ],
         signal,
+        agent,
       })
       const answer = result.answers.find((item) => item.id === 'host') ?? result.answers[0]
       const custom = answer?.custom?.trim() ?? ''

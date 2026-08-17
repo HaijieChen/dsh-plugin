@@ -153,6 +153,7 @@ export function createTools(hub: SessionHub, store: ConfigStore): ToolDefinition
           target: args.target,
           reset: args.reset,
           signal: exec.signal,
+          agent: exec.agent,
         })
       } catch (err) {
         return { ok: false, alias: args.alias, status: 'closed' as const, error: errorMessage(err) }

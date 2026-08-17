@@ -301,6 +301,20 @@ describe('SessionHub', () => {
     expect(seen).toEqual([ac.signal])
   })
 
+  it('forwards connect agent to openIo', async () => {
+    const seen: Array<{ id: string } | undefined> = []
+    const agent = { id: 'session-owned' }
+    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+      openIo: async (_host, options) => {
+        seen.push(options?.agent)
+        return scriptedIo()
+      },
+    })
+    const result = await hub.connect('b1', { agent })
+    expect(result.ok).toBe(true)
+    expect(seen).toEqual([agent])
+  })
+
   it('checks the key file exists before reset closes the live session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
     const keyPath = join(dir, 'id')

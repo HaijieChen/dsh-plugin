@@ -79,7 +79,7 @@ export class SessionHub {
   private readonly ask: AskUser
   private readonly openIo: (
     host: InteractHost,
-    options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
+    options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser; kiAsked?: { value: boolean } },
   ) => Promise<SessionIo>
   private readonly now: () => number
   private readonly idleMs: number
@@ -96,7 +96,7 @@ export class SessionHub {
   constructor(opts: {
     store: ConfigStore
     ask: AskUser
-    openIo?: (host: InteractHost, options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser }) => Promise<SessionIo>
+    openIo?: (host: InteractHost, options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser; kiAsked?: { value: boolean } }) => Promise<SessionIo>
     now?: () => number
     idleMs?: number
     smsTimeoutMs?: number
@@ -158,7 +158,8 @@ export class SessionHub {
     const sessionId = `s${this.nextId++}`
     let session: SessionRecord | undefined
     try {
-      const io = await this.openIo(host, options)
+      const kiAsked = { value: false }
+      const io = await this.openIo(host, { ...options, kiAsked })
       session = {
         sessionId,
         alias,
@@ -170,6 +171,11 @@ export class SessionHub {
       }
       this.sessions.set(sessionId, session)
       this.watchRemoteClose(session)
+      const initial = io.readSince(0)
+      const initialKind = classifyPrompt(initial)
+      if (kiAsked.value && (initialKind === 'sms' || initialKind === 'sms-retry') && parseHostMenu(initial).length === 0) {
+        session.handshakeConsumed = initial.length
+      }
       return await this.handshake(session, host, options)
     } catch (err) {
       const message = errorMessage(err)
@@ -295,13 +301,14 @@ export class SessionHub {
 
   private openDefaultIo(
     host: InteractHost,
-    options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
+    options?: { signal?: AbortSignal; agent?: AskAgent; ask?: AskUser; kiAsked?: { value: boolean } },
   ): Promise<SessionIo> {
     const ask = options?.ask ?? this.ask
     return openPtySession(host, {
       signal: options?.signal,
       smsTimeoutMs: this.smsTimeoutMs,
       onKeyboardInteractive: async (prompts, signal) => {
+        if (options?.kiAsked) options.kiAsked.value = true
         const answers: string[] = []
         for (const prompt of prompts) {
           answers.push(await ask.sms(prompt, this.smsSignal(signal ?? options?.signal), options?.agent))
@@ -343,6 +350,7 @@ export class SessionHub {
         session.handshakeConsumed = consumed
         session.io.write(`${code}\n`)
         smsAttempts++
+        nextTimeout = this.execTimeoutMs
         continue
       }
 
@@ -399,7 +407,8 @@ export class SessionHub {
       if (kind === 'sms' || kind === 'sms-retry' || kind === 'menu' || kind === 'shell') return kind
       await sleep(this.waitSliceMs, signal)
     }
-    throw new Error('handshake timeout')
+    const screen = recentWindow(session.io.readSince(consumed))
+    throw new Error(screen === '' ? 'handshake timeout' : `handshake timeout\n${screen}`)
   }
 
   private async advanceLive(session: SessionRecord, signal?: AbortSignal): Promise<void> {

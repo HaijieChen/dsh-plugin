@@ -30,6 +30,15 @@ describe('classifyPrompt', () => {
     expect(classifyPrompt('[1] test-enapi  115.227.41.21\n请选择主机:')).toBe('menu')
   })
 
+  it('prefers a host menu over leftover OTP text', () => {
+    expect(classifyPrompt('OTP: ****\n[1] test-enapi  115.227.41.21\nPlease select the host:')).toBe('menu')
+  })
+
+  it('classifies Please choose / 请输入序号 as menu', () => {
+    expect(classifyPrompt('Please choose a host:\n1) web 10.0.0.2')).toBe('menu')
+    expect(classifyPrompt('请输入序号:')).toBe('menu')
+  })
+
   it('classifies a shell prompt', () => {
     expect(classifyPrompt('me@host:~$ ')).toBe('shell')
   })

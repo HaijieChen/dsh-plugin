@@ -8,7 +8,7 @@ export type PromptKind = 'sms' | 'sms-retry' | 'menu' | 'shell' | 'unknown'
 
 const SMS_RE = /验证码|verification code|\bsms\b|\botp\b|动态口令|短信口令|passcode|mfa/i
 const SMS_ERROR_RE = /验证码错误|incorrect code|invalid code|验证失败|otp\s*(error|incorrect|invalid)|口令错误/i
-const MENU_HINT_RE = /请选择|select host|主机列表/i
+const MENU_HINT_RE = /请选择|select host|主机列表|input the (host )?number|资产列表|主机编号|please (select|choose)|choose a host|请输入序号|请输入编号/i
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
 const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/
 const MENU_LINE_RE = /^\s*\[?(\d+)\]?[.):]?\s+(\S+)(?:\s+(\d{1,3}(?:\.\d{1,3}){3}))?/
@@ -50,8 +50,11 @@ export function detectShellPrompt(text: string): boolean {
 
 export function classifyPrompt(text: string): PromptKind {
   if (looksLikeSmsError(text)) return 'sms-retry'
+  // Leftover OTP/SMS banner often stays on screen after the code is accepted.
+  // If a host list is already visible, that is the current prompt.
+  if (parseHostMenu(text).length >= 1) return 'menu'
   if (SMS_RE.test(text)) return 'sms'
-  if (parseHostMenu(text).length >= 1 || MENU_HINT_RE.test(text)) return 'menu'
+  if (MENU_HINT_RE.test(text)) return 'menu'
   if (detectShellPrompt(text)) return 'shell'
   return 'unknown'
 }

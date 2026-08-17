@@ -87,4 +87,23 @@ describe('ConfigStore', () => {
     expect(cleared?.passphrase).toBeUndefined()
     expect(cleared?.defaultTarget).toBeUndefined()
   })
+
+  it('removes a host and describe() never includes the passphrase', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const store = new ConfigStore(join(dir, 'dsh-ssh-interact.json'), () => 1)
+    store.upsert({
+      alias: 'b1',
+      host: 'bastion.example',
+      user: 'me',
+      keyPath: '/key',
+      passphrase: 'secret',
+    })
+    const described = store.describe(store.find('b1')!)
+    expect(described.hasPassphrase).toBe(true)
+    expect(described.keyPath).toBe('/key')
+    expect(JSON.stringify(described)).not.toContain('secret')
+    expect(store.remove('b1')).toBe(true)
+    expect(store.find('b1')).toBeUndefined()
+    expect(store.remove('b1')).toBe(false)
+  })
 })

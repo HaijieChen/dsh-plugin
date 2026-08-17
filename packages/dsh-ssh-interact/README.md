@@ -2,9 +2,9 @@
 
 English | [中文](README.zh.md)
 
-A Host-only DeepSeek Harness plugin for **bastion hosts that ask for an SMS code, then a host menu**, then keep one PTY for `exec` / `send` / `read`.
+A DeepSeek Harness plugin for **bastion hosts that ask for an SMS code, then a host menu**, then keep one PTY for `exec` / `send` / `read`.
 
-It lives next to [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/main/packages/dsh-ssh). Direct SSH, SFTP, tunnels, and the sidebar terminal stay there. This package does not read `~/.dsh/dsh-ssh.json`.
+It lives next to [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/main/packages/dsh-ssh) without modifying it. Direct SSH, SFTP, tunnels, and the SSH sidebar terminal stay there. A **堡垒机** sidebar entry sits immediately under **SSH** for host CRUD. This package does not read `~/.dsh/dsh-ssh.json`.
 
 ## Capabilities
 
@@ -42,7 +42,7 @@ Plugin config: `enabled` (master switch, default true) and `announceToAgent` (in
 
 ## Manual acceptance
 
-Use key `~/.ssh/aliyun_bastionhost_ed25519` (already on this machine). Add the bastion with `sshx_add` first — this plugin does not inherit the `dsh-ssh` host table.
+Use key `~/.ssh/aliyun_bastionhost_ed25519` (already on this machine). Add the bastion in the **堡垒机** sidebar (or `sshx_add`) — this plugin does not inherit the `dsh-ssh` host table.
 
 1. Connect **without** `target`: SMS popup → host menu → pick one → `sshx_exec` `whoami`.
 2. Connect with `target=115.227.41.21`: SMS popup → auto-select → `sshx_exec`.
@@ -50,7 +50,7 @@ Use key `~/.ssh/aliyun_bastionhost_ed25519` (already on this machine). Add the b
 
 ## Limits
 
-- Key auth only. No password login, Web UI, SFTP, tunnels, or cluster.
+- Key auth only. The panel is config-only (no connect / terminal). No SFTP, tunnels, or cluster.
 - `exec` is a PTY pseudo-exec: a command that prints a prompt-like line may be cut short.
 - SMS and menu text use common Chinese/English patterns; unmatched text is returned as-is.
 - After idle close or process exit you must run the SMS handshake again.

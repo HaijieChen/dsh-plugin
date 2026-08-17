@@ -2,9 +2,9 @@
 
 [English](README.md) | 中文
 
-给 DeepSeek Harness 用的 **Host-only** 插件：连上堡垒机后先在聊天里要 **短信验证码**，再按 **主机菜单** 自动选或问你，然后在 **同一条 PTY** 上 `exec` / `send` / `read`。
+给 DeepSeek Harness 用的插件：侧边栏「堡垒机」配置主机；连上后先在聊天里要 **短信验证码**，再按 **主机菜单** 自动选或问你，然后在 **同一条 PTY** 上 `exec` / `send` / `read`。
 
-与 [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/main/packages/dsh-ssh) 并存：普通直连、SFTP、隧道、侧边栏终端仍走那边。本插件不读 `~/.dsh/dsh-ssh.json`。
+与 [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/main/packages/dsh-ssh) 并存：普通直连、SFTP、隧道、侧边栏终端仍走那边。本插件不改、不读 `dsh-ssh`。侧边栏「堡垒机」紧挨在「SSH」下面。
 
 ## 能力
 
@@ -40,7 +40,7 @@ dsh plugin --profile web add link:$(pwd)
 
 ## 手工验收
 
-钥匙用 `~/.ssh/aliyun_bastionhost_ed25519`（本机已有；`~/.ssh/config` 的 `3dm-bastion` 也指向它）。新插件不继承 `dsh-ssh` 主机表，需 `sshx_add`。
+钥匙用 `~/.ssh/aliyun_bastionhost_ed25519`（本机已有；`~/.ssh/config` 的 `3dm-bastion` 也指向它）。新插件不继承 `dsh-ssh` 主机表，在侧边栏「堡垒机」里添加，或让 Agent 调用 `sshx_add`。
 
 1. 不带 `target`：要短信 → 列出主机 → 你选一台 → `whoami`。
 2. 带 `target=115.227.41.21`：要短信 → 自动选中 → `exec`。
@@ -48,7 +48,7 @@ dsh plugin --profile web add link:$(pwd)
 
 ## 限制
 
-- 仅密钥认证。v1 无密码登录、无 Web UI、无 SFTP / 隧道 / 集群。
+- 仅密钥认证。v1 配置面板不做连接/终端，无 SFTP / 隧道 / 集群。
 - `exec` 是 PTY 伪 exec：命令输出里若打印疑似提示符，可能提前截断。
 - 短信和菜单文案按常见中英文模式匹配；对不上时返回原文，不猜。
 - 空闲或进程退出后必须重新走短信。

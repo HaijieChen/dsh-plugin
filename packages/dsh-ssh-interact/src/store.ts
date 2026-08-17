@@ -70,6 +70,34 @@ export class ConfigStore {
     return entry
   }
 
+  remove(alias: string): boolean {
+    const file = this.read()
+    const next = file.hosts.filter((entry) => entry.alias !== alias)
+    if (next.length === file.hosts.length) return false
+    this.write({ version: 1, hosts: next })
+    return true
+  }
+
+  describe(entry: InteractHost): {
+    alias: string
+    host: string
+    port: number
+    user: string
+    keyPath: string
+    keyReady: boolean
+    hasPassphrase: boolean
+    defaultTarget?: string
+    createdAt: number
+    updatedAt: number
+  } {
+    const summary = this.summarize(entry)
+    return {
+      ...summary,
+      keyPath: entry.keyPath,
+      hasPassphrase: entry.passphrase !== undefined && entry.passphrase !== '',
+    }
+  }
+
   summarize(entry: InteractHost): {
     alias: string
     host: string

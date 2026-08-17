@@ -1,16 +1,18 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import z from 'schemastery'
 import { createAskUser } from './ask.ts'
+import { registerHostRoutes } from './routes.ts'
 import { SessionHub } from './session.ts'
 import { ConfigStore } from './store.ts'
 import { createTools } from './tools.ts'
 
 export const name = 'ssh-interact'
 
-export const inject = ['tools', 'systemPrompt', 'userQuestions']
+export const inject = ['tools', 'systemPrompt', 'userQuestions', 'webServer']
 
 export interface Config {
   enabled?: boolean
@@ -22,7 +24,7 @@ export const Config: z<Config> = z.object({
   announceToAgent: z.boolean().default(true),
 })
 
-export const SSHX_GUIDANCE = '本机已安装 dsh-ssh-interact 插件（两阶段交互 SSH）：Agent 工具 sshx_list / sshx_add / sshx_connect / sshx_exec / sshx_send / sshx_read / sshx_sessions / sshx_close。先 sshx_add 配置堡垒机（密钥），sshx_connect 连上后会在聊天里要短信验证码，再按 target 自动选机或把菜单问你；之后同一条 PTY 上 exec 或 send/read。配置存 ~/.dsh/dsh-ssh-interact.json。与 dsh-ssh 并存，不读它的主机表。不自动重连。用户提到「堡垒机 / 短信验证码 / 两阶段 SSH」时即指本插件。'
+export const SSHX_GUIDANCE = '本机已安装 dsh-ssh-interact 插件（两阶段交互 SSH）：侧边栏「堡垒机」可配置主机；Agent 工具 sshx_list / sshx_add / sshx_connect / sshx_exec / sshx_send / sshx_read / sshx_sessions / sshx_close。sshx_connect 连上后会在聊天里要短信验证码，再按 target 自动选机或把菜单问你；之后同一条 PTY 上 exec 或 send/read。配置存 ~/.dsh/dsh-ssh-interact.json。与 dsh-ssh 并存，不读它的主机表。不自动重连。用户提到「堡垒机 / 短信验证码 / 两阶段 SSH」时即指本插件。'
 
 export function apply(ctx: Context, config: Config = {}): void {
   if (config.enabled === false) return
@@ -30,6 +32,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   const store = new ConfigStore()
   const hub = new SessionHub({ store, ask: createAskUser(ctx) })
   ctx.effect(() => () => hub.dispose())
+  ctx.effect(() => registerHostRoutes(ctx, store), 'dsh-ssh-interact: routes')
 
   for (const tool of createTools(hub, store)) {
     ctx.tools.register(tool)

@@ -10,13 +10,19 @@ const { Client } = createRequire(import.meta.url)('ssh2') as {
   Client: typeof SshClient
 }
 
-function buildConnectConfig(host: InteractHost): ConnectConfig {
+const DEFAULT_READY_TIMEOUT_MS = 15_000
+const DEFAULT_SMS_TIMEOUT_MS = 180_000
+
+function buildConnectConfig(
+  host: InteractHost,
+  readyTimeout = DEFAULT_READY_TIMEOUT_MS,
+): ConnectConfig {
   const config: ConnectConfig = {
     host: host.host,
     port: host.port,
     username: host.user,
     privateKey: readFileSync(expandHome(host.keyPath)),
-    readyTimeout: 15_000,
+    readyTimeout,
     keepaliveInterval: 15_000,
     tryKeyboard: true,
   }
@@ -29,6 +35,7 @@ export function openPtySession(
   hooks?: {
     onKeyboardInteractive?: (prompts: string[], signal?: AbortSignal) => Promise<string[]>
     signal?: AbortSignal
+    smsTimeoutMs?: number
   },
 ): Promise<SessionIo> {
   return new Promise((resolve, reject) => {
@@ -113,7 +120,10 @@ export function openPtySession(
     })
 
     client.on('error', fail)
-    client.connect(buildConnectConfig(host))
+    const readyTimeout = hooks?.onKeyboardInteractive
+      ? DEFAULT_READY_TIMEOUT_MS + (hooks.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS)
+      : DEFAULT_READY_TIMEOUT_MS
+    client.connect(buildConnectConfig(host, readyTimeout))
   })
 }
 

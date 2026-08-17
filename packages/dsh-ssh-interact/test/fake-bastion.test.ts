@@ -276,4 +276,39 @@ describe('fake bastion', () => {
     expect(timeoutResult.ok).toBe(false)
     expect(Date.now() - timeoutStarted).toBeLessThan(3_000)
   }, 8_000)
+
+  it('keyboard-interactive SMS can wait past ssh2 readyTimeout', async () => {
+    const bastion = await startFakeBastion('keyboard-sms')
+    closers.push(bastion.close)
+    const keyPath = writeClientKey()
+    const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'sshx-cfg-')), 'cfg.json'), () => 1)
+    store.upsert({
+      alias: 'b1',
+      host: '127.0.0.1',
+      port: bastion.port,
+      user: 'me',
+      keyPath,
+    })
+    const ask: AskUser = {
+      async sms() {
+        await new Promise((resolve) => setTimeout(resolve, 16_000))
+        return '123456'
+      },
+      async chooseHost() {
+        return '1'
+      },
+    }
+    const hub = new SessionHub({
+      store,
+      ask,
+      waitSliceMs: 50,
+      smsTimeoutMs: 20_000,
+    })
+    hubs.push(hub)
+
+    const connected = await hub.connect('b1')
+    expect(connected.ok).toBe(true)
+    expect(connected.status).toBe('ready')
+    expect(connected.error ?? '').not.toMatch(/timed out|timeout/i)
+  }, 40_000)
 })

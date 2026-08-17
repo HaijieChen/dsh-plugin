@@ -241,6 +241,7 @@ export class SessionHub {
   ): Promise<SessionIo> {
     return openPtySession(host, {
       signal: options?.signal,
+      smsTimeoutMs: this.smsTimeoutMs,
       onKeyboardInteractive: async (prompts, signal) => {
         const answers: string[] = []
         for (const prompt of prompts) {

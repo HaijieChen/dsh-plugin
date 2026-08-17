@@ -1,7 +1,7 @@
+import { tokenNeedsRefresh, type AuthKind } from './auth.ts'
 import { emptySnapshot } from './parse.ts'
 import type { GrokAuthEntry } from './types.ts'
 import type { UsageSnapshot } from './types.ts'
-import type { AuthKind } from './auth.ts'
 
 export interface UsageStoreDeps {
   ttlMs: number
@@ -67,6 +67,13 @@ export class UsageStore {
       return emptySnapshot('unavailable', '团队额度暂不可用', { email: auth.entry.email })
     }
     let entry = auth.entry
+    if (tokenNeedsRefresh(entry, this.deps.now())) {
+      try {
+        entry = await this.deps.refreshAuth(entry)
+      } catch {
+        return emptySnapshot('expired', '请先登录 SuperGrok', { email: entry.email })
+      }
+    }
     let snapshot = await this.deps.fetchBilling(entry.key)
     snapshot = withIdentity(snapshot, entry)
     if (snapshot.status === 'expired') {

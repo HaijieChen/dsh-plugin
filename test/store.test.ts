@@ -76,6 +76,27 @@ describe('UsageStore', () => {
     expect(snapshot.message).toBe('billing 请求失败（HTTP 500）')
   })
 
+  it('refreshes an expiring token before billing', async () => {
+    const expired: GrokAuthEntry = { ...entry, expiresAt: '2026-08-17T12:00:10.000Z' }
+    const calls: string[] = []
+    const store = new UsageStore({
+      ttlMs: 0,
+      now: () => NOW,
+      loadAuth: async () => ({ kind: 'ready', entry: expired }),
+      fetchBilling: async (token) => {
+        calls.push(`billing:${token}`)
+        return emptySnapshot('ok', null, { percent: 4, fetchedAt: new Date(NOW).toISOString() })
+      },
+      refreshAuth: async (current) => {
+        calls.push('refresh')
+        return { ...current, key: 'new-tok', expiresAt: '2026-08-17T13:00:00.000Z' }
+      },
+    })
+    const snapshot = await store.getStatus()
+    expect(snapshot.percent).toBe(4)
+    expect(calls).toEqual(['refresh', 'billing:new-tok'])
+  })
+
   it('returns logged-out when auth is missing', async () => {
     const store = new UsageStore({
       ttlMs: 300_000,

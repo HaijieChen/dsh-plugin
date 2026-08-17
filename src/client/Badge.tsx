@@ -2,8 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { cancelLogin, fetchStatus, refreshStatus, startLogin } from './api.ts'
 import { badgeTone, formatBadgeLabel } from '../format.ts'
 import { emptySnapshot } from '../parse.ts'
+import { didTurnIdle } from '../turn.ts'
 import { ensureCss } from './styles.ts'
 import type { UsageSnapshot } from '../types.ts'
+
+interface BadgeProps {
+  useSession?: (select: (session: { running: boolean }) => boolean) => boolean
+}
 
 const CYCLE_LABEL = {
   weekly: '周额度',
@@ -11,13 +16,15 @@ const CYCLE_LABEL = {
   unknown: '额度周期',
 } as const
 
-export function GrokUsageBadge() {
+export function GrokUsageBadge(props: BadgeProps = {}) {
   ensureCss()
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [snapshot, setSnapshot] = useState<UsageSnapshot>(() => emptySnapshot('unavailable', '加载中…'))
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const running = props.useSession?.((session) => session.running) ?? false
+  const previousRunning = useRef(running)
 
   const load = useCallback(async (mode: 'status' | 'refresh' = 'status') => {
     try {
@@ -37,6 +44,11 @@ export function GrokUsageBadge() {
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [load])
+
+  useEffect(() => {
+    if (didTurnIdle(previousRunning.current, running)) void load('refresh')
+    previousRunning.current = running
+  }, [load, running])
 
   useEffect(() => {
     if (!open) return

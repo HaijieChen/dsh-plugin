@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pickSuperGrokEntry, refreshGrokAuth } from '../src/auth.ts'
+import { pickSuperGrokEntry, refreshGrokAuth, tokenNeedsRefresh } from '../src/auth.ts'
 
 const SUPER_KEY = 'https://auth.x.ai::client-1'
 
@@ -28,6 +28,31 @@ describe('pickSuperGrokEntry', () => {
   it('returns null when no usable key exists', () => {
     expect(pickSuperGrokEntry(null)).toBeNull()
     expect(pickSuperGrokEntry({ [SUPER_KEY]: { email: 'x' } })).toBeNull()
+  })
+})
+
+describe('tokenNeedsRefresh', () => {
+  const now = Date.parse('2026-08-17T12:00:00.000Z')
+  const base = {
+    recordKey: 'k',
+    key: 'tok',
+    refreshToken: 'ref',
+    expiresAt: '2026-08-17T12:02:00.000Z',
+    email: null,
+    principalType: 'user',
+    oidcIssuer: 'https://auth.x.ai',
+    oidcClientId: 'c',
+    raw: {},
+  }
+
+  it('refreshes when expiry is within the skew window', () => {
+    expect(tokenNeedsRefresh({ ...base, expiresAt: '2026-08-17T12:00:30.000Z' }, now)).toBe(true)
+    expect(tokenNeedsRefresh({ ...base, expiresAt: '2026-08-17T11:59:00.000Z' }, now)).toBe(true)
+  })
+
+  it('does not refresh a still-valid token', () => {
+    expect(tokenNeedsRefresh({ ...base, expiresAt: '2026-08-17T13:00:00.000Z' }, now)).toBe(false)
+    expect(tokenNeedsRefresh({ ...base, refreshToken: null }, now)).toBe(false)
   })
 })
 

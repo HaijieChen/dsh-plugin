@@ -32,6 +32,15 @@ export function pickSuperGrokEntry(document: unknown): GrokAuthEntry | null {
   return null
 }
 
+const REFRESH_SKEW_MS = 60_000
+
+export function tokenNeedsRefresh(entry: GrokAuthEntry, now: number, skewMs = REFRESH_SKEW_MS): boolean {
+  if (entry.refreshToken === null || entry.expiresAt === null) return false
+  const expiresAt = Date.parse(entry.expiresAt)
+  if (!Number.isFinite(expiresAt)) return false
+  return expiresAt - now <= skewMs
+}
+
 export async function loadGrokAuth(
   authPath = DEFAULT_AUTH_PATH,
   readText: (path: string) => Promise<string | undefined> = defaultReadText,

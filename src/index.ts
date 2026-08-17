@@ -1,6 +1,12 @@
 import { writeFile, chmod, readFile } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import z from 'schemastery'
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'agent/status'(payload: { status: 'idle' | 'running' }): void
+  }
+}
 import { DEFAULT_AUTH_PATH, loadGrokAuth, refreshGrokAuth } from './auth.ts'
 import { fetchBilling } from './billing.ts'
 import { GrokLoginRunner } from './login.ts'
@@ -59,6 +65,10 @@ export function apply(ctx: Context, config: Config = {}): void {
     void store.refresh()
     return () => clearInterval(timer)
   }, 'dsh-grok-usage: poll')
+  ctx.on('agent/status', (payload) => {
+    if (payload.status !== 'idle') return
+    void store.refresh()
+  })
 }
 
 async function writeAuthJson(path: string, json: unknown, mode: number): Promise<void> {

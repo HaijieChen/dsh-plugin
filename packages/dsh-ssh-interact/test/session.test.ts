@@ -287,6 +287,20 @@ describe('SessionHub', () => {
     expect(later.stdout).toBe('')
   })
 
+  it('forwards connect abort signal to openIo', async () => {
+    const seen: Array<AbortSignal | undefined> = []
+    const ac = new AbortController()
+    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+      openIo: async (_host, options) => {
+        seen.push(options?.signal)
+        return scriptedIo()
+      },
+    })
+    const result = await hub.connect('b1', { signal: ac.signal })
+    expect(result.ok).toBe(true)
+    expect(seen).toEqual([ac.signal])
+  })
+
   it('checks the key file exists before reset closes the live session', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
     const keyPath = join(dir, 'id')

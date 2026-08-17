@@ -50,9 +50,21 @@ function writeClientKey(): string {
   return keyPath
 }
 
-function startFakeBastion(mode: 'pty-sms' | 'keyboard-sms'): Promise<{ port: number; close: () => Promise<void> }> {
+function startFakeBastion(
+  mode: 'pty-sms' | 'keyboard-sms' | 'keyboard-password',
+): Promise<{ port: number; close: () => Promise<void> }> {
   const server = new Server({ hostKeys: [HOST_KEY] }, (client) => {
     client.on('authentication', (ctx) => {
+      if (mode === 'keyboard-password') {
+        if (ctx.method !== 'keyboard-interactive') {
+          ctx.reject(['keyboard-interactive'])
+          return
+        }
+        ctx.prompt('Password:', () => {
+          ctx.reject(['keyboard-interactive'])
+        })
+        return
+      }
       if (mode === 'keyboard-sms') {
         if (ctx.method !== 'keyboard-interactive') {
           ctx.reject(['keyboard-interactive'])
@@ -191,4 +203,77 @@ describe('fake bastion', () => {
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
   }, 20_000)
+
+  it('rejects a non-SMS keyboard-interactive prompt without hanging', async () => {
+    const bastion = await startFakeBastion('keyboard-password')
+    closers.push(bastion.close)
+    const host = {
+      alias: 'b1',
+      host: '127.0.0.1',
+      port: bastion.port,
+      user: 'me',
+      keyPath: writeClientKey(),
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const started = Date.now()
+    await expect(openPtySession(host)).rejects.toThrow(/keyboard-interactive/i)
+    expect(Date.now() - started).toBeLessThan(3_000)
+  }, 5_000)
+
+  it('keyboard-interactive SMS honors connect abort and SMS timeout', async () => {
+    const bastion = await startFakeBastion('keyboard-sms')
+    closers.push(bastion.close)
+    const keyPath = writeClientKey()
+    const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'sshx-cfg-')), 'cfg.json'), () => 1)
+    store.upsert({
+      alias: 'b1',
+      host: '127.0.0.1',
+      port: bastion.port,
+      user: 'me',
+      keyPath,
+    })
+    const hangingAsk: AskUser = {
+      async sms(_detail, signal) {
+        return new Promise((_resolve, reject) => {
+          if (signal?.aborted) {
+            reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+            return
+          }
+          signal?.addEventListener(
+            'abort',
+            () => {
+              reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'))
+            },
+            { once: true },
+          )
+        })
+      },
+      async chooseHost() {
+        throw new Error('should not ask host')
+      },
+    }
+
+    const aborted = new SessionHub({ store, ask: hangingAsk, waitSliceMs: 20 })
+    hubs.push(aborted)
+    const ac = new AbortController()
+    const abortStarted = Date.now()
+    const abortPending = aborted.connect('b1', { signal: ac.signal })
+    ac.abort()
+    const abortResult = await abortPending
+    expect(abortResult.ok).toBe(false)
+    expect(Date.now() - abortStarted).toBeLessThan(3_000)
+
+    const timed = new SessionHub({
+      store,
+      ask: hangingAsk,
+      waitSliceMs: 20,
+      smsTimeoutMs: 80,
+    })
+    hubs.push(timed)
+    const timeoutStarted = Date.now()
+    const timeoutResult = await timed.connect('b1')
+    expect(timeoutResult.ok).toBe(false)
+    expect(Date.now() - timeoutStarted).toBeLessThan(3_000)
+  }, 8_000)
 })

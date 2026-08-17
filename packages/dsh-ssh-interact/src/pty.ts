@@ -27,16 +27,19 @@ function buildConnectConfig(host: InteractHost): ConnectConfig {
 export function openPtySession(
   host: InteractHost,
   hooks?: {
-    onKeyboardInteractive?: (prompts: string[]) => Promise<string[]>
+    onKeyboardInteractive?: (prompts: string[], signal?: AbortSignal) => Promise<string[]>
+    signal?: AbortSignal
   },
 ): Promise<SessionIo> {
   return new Promise((resolve, reject) => {
     const client = new Client()
+    const signal = hooks?.signal
     let settled = false
 
     const fail = (err: unknown) => {
       if (settled) return
       settled = true
+      signal?.removeEventListener('abort', onAbort)
       try {
         client.end()
       } catch {
@@ -45,15 +48,31 @@ export function openPtySession(
       reject(err instanceof Error ? err : new Error(String(err)))
     }
 
+    const onAbort = () => {
+      fail(abortError(signal))
+    }
+
+    if (signal?.aborted) {
+      fail(abortError(signal))
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
     client.on('keyboard-interactive', (_name, _instructions, _lang, prompts: Prompt[], finish) => {
       const texts = prompts.map((prompt) => prompt.prompt)
-      if (!texts.some((text) => {
+      const sms = texts.some((text) => {
         const kind = classifyPrompt(text)
         return kind === 'sms' || kind === 'sms-retry'
-      })) return
+      })
       const hook = hooks?.onKeyboardInteractive
-      if (!hook) return
-      hook(texts).then(finish, fail)
+      if (sms && hook) {
+        hook(texts, signal).then((answers) => {
+          if (settled) return
+          finish(answers)
+        }, fail)
+        return
+      }
+      fail(new Error('unsupported keyboard-interactive prompt'))
     })
 
     client.on('ready', () => {
@@ -69,6 +88,7 @@ export function openPtySession(
         stream.on('error', fail)
         if (settled) return
         settled = true
+        signal?.removeEventListener('abort', onAbort)
         resolve({
           write(data: string) {
             stream.write(data)
@@ -95,4 +115,9 @@ export function openPtySession(
     client.on('error', fail)
     client.connect(buildConnectConfig(host))
   })
+}
+
+function abortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason
+  return new Error(typeof signal?.reason === 'string' ? signal.reason : 'aborted')
 }

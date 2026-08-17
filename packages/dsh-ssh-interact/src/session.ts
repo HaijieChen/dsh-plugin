@@ -71,7 +71,10 @@ const MAX_SMS_ATTEMPTS = 3
 export class SessionHub {
   private readonly store: ConfigStore
   private readonly ask: AskUser
-  private readonly openIo: (host: InteractHost) => Promise<SessionIo>
+  private readonly openIo: (
+    host: InteractHost,
+    options?: { signal?: AbortSignal },
+  ) => Promise<SessionIo>
   private readonly now: () => number
   private readonly idleMs: number
   private readonly smsTimeoutMs: number
@@ -86,7 +89,7 @@ export class SessionHub {
   constructor(opts: {
     store: ConfigStore
     ask: AskUser
-    openIo?: (host: InteractHost) => Promise<SessionIo>
+    openIo?: (host: InteractHost, options?: { signal?: AbortSignal }) => Promise<SessionIo>
     now?: () => number
     idleMs?: number
     smsTimeoutMs?: number
@@ -96,7 +99,7 @@ export class SessionHub {
   }) {
     this.store = opts.store
     this.ask = opts.ask
-    this.openIo = opts.openIo ?? ((host) => this.openDefaultIo(host))
+    this.openIo = opts.openIo ?? ((host, options) => this.openDefaultIo(host, options))
     this.now = opts.now ?? Date.now
     this.idleMs = opts.idleMs ?? DEFAULT_IDLE_MS
     this.smsTimeoutMs = opts.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS
@@ -130,7 +133,7 @@ export class SessionHub {
     const sessionId = `s${this.nextId++}`
     let session: SessionRecord | undefined
     try {
-      const io = await this.openIo(host)
+      const io = await this.openIo(host, options)
       session = {
         sessionId,
         alias,
@@ -232,14 +235,19 @@ export class SessionHub {
     for (const session of [...this.sessions.values()]) this.drop(session)
   }
 
-  private openDefaultIo(host: InteractHost): Promise<SessionIo> {
+  private openDefaultIo(
+    host: InteractHost,
+    options?: { signal?: AbortSignal },
+  ): Promise<SessionIo> {
     return openPtySession(host, {
-      onKeyboardInteractive: async (prompts) => {
+      signal: options?.signal,
+      onKeyboardInteractive: async (prompts, signal) => {
         const answers: string[] = []
         for (const prompt of prompts) {
           const kind = classifyPrompt(prompt)
-          if (kind === 'sms' || kind === 'sms-retry') answers.push(await this.ask.sms(prompt))
-          else answers.push('')
+          if (kind === 'sms' || kind === 'sms-retry') {
+            answers.push(await this.ask.sms(prompt, this.smsSignal(signal ?? options?.signal)))
+          } else answers.push('')
         }
         return answers
       },

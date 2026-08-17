@@ -34,8 +34,10 @@ export function createAskUser(ctx: UserQuestionsHost): AskUser {
       })
       const answer = result.answers.find((item) => item.id === 'sms') ?? result.answers[0]
       const custom = answer?.custom?.trim() ?? ''
-      if (!custom) throw new Error('用户未提供验证码')
-      return custom
+      if (custom) return custom
+      const selected = answer?.selected[0]?.trim() ?? ''
+      if (selected) return selected
+      throw new Error('用户未提供验证码')
     },
     async chooseHost(rows: HostMenuRow[], screen: string, signal) {
       const result = await ctx.userQuestions.ask({

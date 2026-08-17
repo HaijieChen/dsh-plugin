@@ -110,7 +110,7 @@ export function openPtySession(
         }, fail)
         return
       }
-      fail(new Error('unsupported keyboard-interactive prompt'))
+      fail(new Error(`unsupported keyboard-interactive prompt: ${texts.join(' / ')}`))
     })
 
     client.on('ready', () => {

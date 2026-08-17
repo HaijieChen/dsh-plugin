@@ -16,6 +16,12 @@ describe('classifyPrompt', () => {
     expect(classifyPrompt('Verification code:')).toBe('sms')
   })
 
+  it('classifies OTP and 动态口令 as SMS', () => {
+    expect(classifyPrompt('OTP:')).toBe('sms')
+    expect(classifyPrompt('Please input OTP')).toBe('sms')
+    expect(classifyPrompt('请输入动态口令:')).toBe('sms')
+  })
+
   it('classifies SMS retry ahead of SMS', () => {
     expect(classifyPrompt('验证码错误，请重新输入')).toBe('sms-retry')
   })

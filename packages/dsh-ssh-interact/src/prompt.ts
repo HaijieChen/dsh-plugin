@@ -6,8 +6,8 @@ export interface HostMenuRow {
 
 export type PromptKind = 'sms' | 'sms-retry' | 'menu' | 'shell' | 'unknown'
 
-const SMS_RE = /验证码|verification code|\bsms\b/i
-const SMS_ERROR_RE = /验证码错误|incorrect code|invalid code|验证失败/i
+const SMS_RE = /验证码|verification code|\bsms\b|\botp\b|动态口令|短信口令|passcode|mfa/i
+const SMS_ERROR_RE = /验证码错误|incorrect code|invalid code|验证失败|otp\s*(error|incorrect|invalid)|口令错误/i
 const MENU_HINT_RE = /请选择|select host|主机列表/i
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
 const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/

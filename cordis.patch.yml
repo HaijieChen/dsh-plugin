@@ -1,0 +1,6 @@
+# dsh-grok-usage bundle patch: inserts the dual-face plugin row into the
+# web profile roster. The node half (exports ".") serves billing routes;
+# package.json dsh.client loads the browser badge beside the model picker.
+- insert:
+    - id: grok-usage
+      name: dsh-grok-usage

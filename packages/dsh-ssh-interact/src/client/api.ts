@@ -64,6 +64,15 @@ export async function deleteHost(alias: string): Promise<void> {
   await readJson<{ ok: boolean }>(await fetch(`${BASE}/${encodeURIComponent(alias)}`, { method: 'DELETE' }))
 }
 
+export async function addAsset(alias: string, asset: { name: string; ip?: string }): Promise<HostSummary> {
+  const body = await readJson<{ host: HostSummary }>(await fetch(`${BASE}/${encodeURIComponent(alias)}/assets`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(asset),
+  }))
+  return body.host
+}
+
 export async function setDefaultTarget(alias: string, target: string): Promise<HostSummary> {
   const body = await readJson<{ host: HostSummary }>(await fetch(`${BASE}/${encodeURIComponent(alias)}/default`, {
     method: 'POST',
@@ -88,11 +97,11 @@ export async function liveStatus(): Promise<LiveSnapshot> {
   return readJson<LiveSnapshot>(await fetch(LIVE))
 }
 
-export async function liveConnect(alias: string, target?: string): Promise<LiveSnapshot> {
+export async function liveConnect(alias: string, target?: string, discover = false): Promise<LiveSnapshot> {
   return readJson<LiveSnapshot>(await fetch(`${LIVE}/connect`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ alias, target }),
+    body: JSON.stringify({ alias, target, discover }),
   }))
 }
 

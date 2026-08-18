@@ -138,6 +138,7 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
       alias: { type: 'string', required: true, description: 'Bastion alias from sshx_add / sshx_list.' },
       target: { type: 'string', description: 'Host name or IP to auto-select from the menu.' },
       reset: { type: 'boolean', description: 'Close any ready session and run the two-stage handshake again.' },
+      discover: { type: 'boolean', description: 'Ignore user@IP and open the bastion menu so all resource hosts can be saved.' },
     },
     output: {
       schema: {
@@ -170,12 +171,14 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
           return await gui.connect(args.alias, {
             target: args.target,
             reset: args.reset,
+            discover: args.discover,
             signal: exec.signal,
           })
         }
         return await hub.connect(args.alias, {
           target: args.target,
           reset: args.reset,
+          discover: args.discover,
           signal: exec.signal,
           agent: exec.agent,
         })

@@ -79,7 +79,7 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
 }
-.sx_hosts { display: flex; flex-direction: column; gap: 8px; max-width: 480px; }
+.sx_hosts { display: flex; flex-direction: column; gap: 8px; max-width: 560px; max-height: 360px; overflow: auto; }
 .sx_hostBtn {
   appearance: none; font: inherit; text-align: left; cursor: pointer;
   padding: 10px 12px; border-radius: 10px;
@@ -90,6 +90,13 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
 .sx_hostBtnActive { border-color: var(--dsw-alias-label-primary); font-weight: 600; }
 .sx_hostBlock { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .sx_hostRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sx_assetHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sx_search, .sx_assetAdd input {
+  font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px;
+  border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-primary);
+}
+.sx_assetAdd { display: flex; gap: 8px; align-items: center; }
 .sx_ready { font-size: 13px; color: var(--dsw-alias-state-success-primary, #2f9e44); }
 `
 

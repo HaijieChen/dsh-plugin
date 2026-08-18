@@ -37,19 +37,20 @@ export class GuiConnect {
     return snap
   }
 
-  async connect(alias: string, options?: { target?: string; reset?: boolean; signal?: AbortSignal }): Promise<ConnectResult> {
+  async connect(alias: string, options?: { target?: string; reset?: boolean; discover?: boolean; signal?: AbortSignal }): Promise<ConnectResult> {
     this.start(alias, options)
     if (this.inflight !== undefined) return this.inflight
     return this.last ?? { ok: false, alias, status: 'closed', error: 'connect did not start' }
   }
 
-  start(alias: string, options?: { target?: string; reset?: boolean; signal?: AbortSignal }): LiveSnapshot {
+  start(alias: string, options?: { target?: string; reset?: boolean; discover?: boolean; signal?: AbortSignal }): LiveSnapshot {
     if (this.inflight !== undefined) return this.snapshot()
     this.alias = alias
     this.last = undefined
     this.inflight = this.hub.connect(alias, {
       target: options?.target,
       reset: options?.reset,
+      discover: options?.discover,
       signal: options?.signal,
       ask: this.bridge,
     }).then((result) => {

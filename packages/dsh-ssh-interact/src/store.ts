@@ -76,10 +76,14 @@ export class ConfigStore {
     const file = this.read()
     const entry = file.hosts.find((host) => host.alias === alias)
     if (entry === undefined) return undefined
-    entry.assets = assets
+    entry.assets = mergeAssets(entry.assets ?? [], assets)
     entry.updatedAt = this.now()
     this.write(file)
     return entry
+  }
+
+  addAsset(alias: string, asset: BastionAsset): InteractHost | undefined {
+    return this.saveAssets(alias, [asset])
   }
 
   setDefaultTarget(alias: string, target: string): InteractHost | undefined {
@@ -174,4 +178,19 @@ export class ConfigStore {
     chmodSync(this.path, 0o600)
     if (createdDir) chmodSync(dir, 0o700)
   }
+}
+
+function assetKey(asset: BastionAsset): string {
+  return (asset.ip ?? asset.name).trim().toLowerCase()
+}
+
+function mergeAssets(existing: BastionAsset[], incoming: BastionAsset[]): BastionAsset[] {
+  const byKey = new Map<string, BastionAsset>()
+  for (const asset of existing) byKey.set(assetKey(asset), asset)
+  for (const asset of incoming) {
+    const key = assetKey(asset)
+    const prev = byKey.get(key)
+    byKey.set(key, prev === undefined ? asset : { ...prev, ...asset })
+  }
+  return [...byKey.values()]
 }

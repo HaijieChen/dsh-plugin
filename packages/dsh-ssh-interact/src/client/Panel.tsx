@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { deleteHost, listHosts, setDefaultTarget, upsertHost, type HostSummary } from './api.ts'
+import { addAsset, deleteHost, listHosts, liveConnect, setDefaultTarget, upsertHost, type HostSummary } from './api.ts'
 
 interface FormState {
   alias: string
@@ -41,6 +41,9 @@ export function HostsPanel() {
   const [error, setError] = useState<string | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
   const [busy, setBusy] = useState(false)
+  const [query, setQuery] = useState('')
+  const [assetName, setAssetName] = useState('')
+  const [assetIp, setAssetIp] = useState('')
 
   const load = useCallback(async () => {
     try {
@@ -90,7 +93,7 @@ export function HostsPanel() {
     <div className="sx_panel">
       <div className="sx_head">
         <h2 className="sx_title">堡垒机</h2>
-        <p className="sx_hint">配置堡垒机，并点选已摸到的机器作为下次直连目标。验证码仍在对话里填。</p>
+        <p className="sx_hint">点选资源机作为下次直连。刷新列表会走菜单，验证码在对话里填。</p>
         <span className="sx_spacer" />
         <button type="button" className="sx_primary" onClick={() => { setForm(emptyForm()) }}>添加</button>
       </div>
@@ -132,10 +135,43 @@ export function HostsPanel() {
               <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
             </div>
           </div>
-          {(host.assets ?? []).length === 0 && <p className="sx_hint">还没有机器。连一次并过完选机后会自动记下来。</p>}
+          <div className="sx_assetHead">
+            <span className="sx_otpTitle">资源机 {host.assets?.length ?? 0} 台</span>
+            <button
+              type="button"
+              className="sx_btn"
+              disabled={busy}
+              onClick={() => {
+                void (async () => {
+                  setBusy(true)
+                  setError(null)
+                  try {
+                    await liveConnect(host.alias, undefined, true)
+                  } catch (cause) {
+                    setError(cause instanceof Error ? cause.message : String(cause))
+                  } finally {
+                    setBusy(false)
+                  }
+                })()
+              }}
+            >
+              刷新资源列表
+            </button>
+          </div>
+          <input
+            className="sx_search"
+            placeholder="搜索名称或 IP"
+            value={query}
+            onChange={(event) => { setQuery(event.target.value) }}
+          />
+          {(host.assets ?? []).length === 0 && <p className="sx_hint">还没有资源机。点「刷新资源列表」过一次菜单，或下面手动添加。</p>}
           {(host.assets ?? []).length > 0 && (
             <div className="sx_hosts">
-              {(host.assets ?? []).map((asset) => {
+              {(host.assets ?? []).filter((asset) => {
+                const needle = query.trim().toLowerCase()
+                if (needle === '') return true
+                return asset.name.toLowerCase().includes(needle) || (asset.ip ?? '').includes(needle)
+              }).map((asset) => {
                 const value = asset.ip ?? asset.name
                 const active = host.defaultTarget === value || host.defaultTarget === asset.name || host.defaultTarget === asset.ip
                 return (
@@ -164,6 +200,33 @@ export function HostsPanel() {
               })}
             </div>
           )}
+          <form
+            className="sx_assetAdd"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (assetName.trim() === '') return
+              void (async () => {
+                setBusy(true)
+                try {
+                  await addAsset(host.alias, {
+                    name: assetName.trim(),
+                    ...(assetIp.trim() === '' ? {} : { ip: assetIp.trim() }),
+                  })
+                  setAssetName('')
+                  setAssetIp('')
+                  await load()
+                } catch (cause) {
+                  setError(cause instanceof Error ? cause.message : String(cause))
+                } finally {
+                  setBusy(false)
+                }
+              })()
+            }}
+          >
+            <input placeholder="资源机名称" value={assetName} onChange={(event) => { setAssetName(event.target.value) }} />
+            <input placeholder="IP，可选" value={assetIp} onChange={(event) => { setAssetIp(event.target.value) }} />
+            <button type="submit" className="sx_btn" disabled={busy || assetName.trim() === ''}>添加</button>
+          </form>
         </div>
       ))}
     </div>

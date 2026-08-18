@@ -25,6 +25,23 @@ export function registerHostRoutes(ctx: Context, store: ConfigStore, gui: GuiCon
           writeJson(res, 200, { hosts: store.list().map((entry) => store.describe(entry)) })
           return
         }
+        if (req.method === 'POST' && alias !== undefined && parts[1] === 'assets') {
+          const body = await readJsonBody(req) as Record<string, unknown>
+          const name = typeof body.name === 'string' ? body.name.trim() : ''
+          const ip = typeof body.ip === 'string' ? body.ip.trim() : ''
+          if (name === '') {
+            writeJson(res, 400, { error: 'name is required' })
+            return
+          }
+          const asset = ip === '' ? { name } : { name, ip }
+          const entry = store.addAsset(alias, asset)
+          if (entry === undefined) {
+            writeJson(res, 404, { error: 'alias not found' })
+            return
+          }
+          writeJson(res, 200, { ok: true, host: store.describe(entry) })
+          return
+        }
         if (req.method === 'POST' && alias !== undefined && parts[1] === 'default') {
           const body = await readJsonBody(req) as Record<string, unknown>
           const target = typeof body.target === 'string' ? body.target : ''
@@ -89,7 +106,8 @@ export function registerHostRoutes(ctx: Context, store: ConfigStore, gui: GuiCon
             return
           }
           const target = typeof body.target === 'string' ? body.target : undefined
-          writeJson(res, 200, gui.start(alias, { target, reset: true }))
+          const discover = body.discover === true
+          writeJson(res, 200, gui.start(alias, { target, reset: true, discover }))
           return
         }
         if (req.method === 'POST' && rest === 'answer') {

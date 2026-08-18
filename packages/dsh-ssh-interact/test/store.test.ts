@@ -126,5 +126,7 @@ describe('ConfigStore', () => {
     const kept = store.find('b1')
     expect(kept?.assets).toEqual([{ name: 'app-test32.1', ip: '10.20.32.1', index: '12' }])
     expect(kept?.defaultTarget).toBe('10.20.32.1')
+    store.saveAssets('b1', [{ name: 'other', ip: '10.0.0.2' }])
+    expect(store.find('b1')?.assets?.map((asset) => asset.ip)).toEqual(['10.20.32.1', '10.0.0.2'])
   })
 })

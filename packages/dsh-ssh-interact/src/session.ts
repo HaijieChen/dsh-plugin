@@ -123,7 +123,7 @@ export class SessionHub {
 
   async connect(
     alias: string,
-    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
+    options?: { target?: string; reset?: boolean; discover?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<ConnectResult> {
     const host = this.store.find(alias)
     if (!host) return fail(alias, 'alias not found — use sshx_add')
@@ -161,7 +161,7 @@ export class SessionHub {
     let session: SessionRecord | undefined
     try {
       const kiAsked = { value: false }
-      const target = options?.target ?? host.defaultTarget
+      const target = options?.discover === true ? undefined : (options?.target ?? host.defaultTarget)
       const loginHost = { ...host, user: loginUsername(host.user, target, host) }
       const io = await this.openIo(loginHost, { ...options, kiAsked })
       session = {

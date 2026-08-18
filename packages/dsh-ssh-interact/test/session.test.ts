@@ -132,6 +132,23 @@ describe('SessionHub', () => {
     expect(ask.hostCalls).toBe(0)
   })
 
+  it('discover login keeps the bastion user so the resource menu can be saved', async () => {
+    const store = tempStore()
+    store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
+    store.setDefaultTarget('b1', '10.20.32.1')
+    let seenUser = ''
+    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+      store,
+      openIo: async (host) => {
+        seenUser = host.user
+        return scriptedIo()
+      },
+    })
+    await hub.connect('b1', { discover: true })
+    expect(seenUser).toBe('me')
+    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['app-test32.1', 'test-enapi', 'other'])
+  })
+
   it('keeps the session on handshake timeout when the screen is not empty', async () => {
     const io: SessionIo = {
       write() {},

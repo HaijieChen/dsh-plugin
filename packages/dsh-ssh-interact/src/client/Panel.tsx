@@ -42,6 +42,7 @@ export function HostsPanel() {
   const [form, setForm] = useState<FormState | null>(null)
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
+  const [adding, setAdding] = useState(false)
   const [assetName, setAssetName] = useState('')
   const [assetIp, setAssetIp] = useState('')
 
@@ -93,10 +94,10 @@ export function HostsPanel() {
     <div className="sx_panel">
       <div className="sx_head">
         <h2 className="sx_title">堡垒机</h2>
-        <p className="sx_hint">点选资源机作为下次直连。刷新列表会走菜单，验证码在对话里填。</p>
         <span className="sx_spacer" />
         <button type="button" className="sx_primary" onClick={() => { setForm(emptyForm()) }}>添加</button>
       </div>
+      <p className="sx_hint">点资源机设为下次直连。验证码在对话里填。</p>
       {error !== null && <p className="sx_error">{error}</p>}
       {form !== null && (
         <form className="sx_form" onSubmit={(event) => { void save(event) }}>
@@ -122,113 +123,140 @@ export function HostsPanel() {
       )}
       {hosts === null && error === null && <p className="sx_empty">加载中…</p>}
       {hosts !== null && hosts.length === 0 && form === null && <p className="sx_empty">还没有堡垒机。点「添加」或让 Agent 调用 sshx_add。</p>}
-      {hosts !== null && hosts.length > 0 && hosts.map((host) => (
-        <div key={host.alias} className="sx_hostBlock">
-          <div className="sx_hostRow">
-            <div>
-              <strong>{host.alias}</strong>
-              <span className="sx_hint"> {host.user}@{host.host}:{host.port}</span>
-              {host.defaultTarget !== undefined && <span className="sx_ok"> 直连 {host.defaultTarget}</span>}
+      {hosts !== null && hosts.length > 0 && hosts.map((host) => {
+        const assets = [...(host.assets ?? [])].sort((left, right) => {
+          const leftOn = host.defaultTarget === left.ip || host.defaultTarget === left.name
+          const rightOn = host.defaultTarget === right.ip || host.defaultTarget === right.name
+          if (leftOn !== rightOn) return leftOn ? -1 : 1
+          return left.name.localeCompare(right.name)
+        })
+        const visible = assets.filter((asset) => {
+          const needle = query.trim().toLowerCase()
+          if (needle === '') return true
+          return asset.name.toLowerCase().includes(needle) || (asset.ip ?? '').includes(needle)
+        })
+        return (
+          <div key={host.alias} className="sx_hostBlock">
+            <div className="sx_hostRow">
+              <div>
+                <strong>{host.alias}</strong>
+                <span className="sx_hint"> {host.user}@{host.host}:{host.port}</span>
+              </div>
+              <div className="sx_actions">
+                <button type="button" className="sx_btn" onClick={() => { setForm(fromHost(host)) }}>编辑</button>
+                <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
+              </div>
             </div>
-            <div className="sx_actions">
-              <button type="button" className="sx_btn" onClick={() => { setForm(fromHost(host)) }}>编辑</button>
-              <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
+            <div className="sx_assetHead">
+              <span>资源机 {assets.length}</span>
+              {host.defaultTarget !== undefined && <span className="sx_ok">下次直连 {host.defaultTarget}</span>}
+              <span className="sx_spacer" />
+              <button
+                type="button"
+                className="sx_btn"
+                disabled={busy}
+                onClick={() => {
+                  void (async () => {
+                    setBusy(true)
+                    setError(null)
+                    try {
+                      await liveConnect(host.alias, undefined, true)
+                    } catch (cause) {
+                      setError(cause instanceof Error ? cause.message : String(cause))
+                    } finally {
+                      setBusy(false)
+                    }
+                  })()
+                }}
+              >
+                刷新
+              </button>
             </div>
+            <input className="sx_search" placeholder="搜索资源机" value={query} onChange={(event) => { setQuery(event.target.value) }} />
+            {assets.length === 0 && <p className="sx_hint">还没有资源机。点「刷新」走一次菜单，或手动添加。</p>}
+            {visible.length > 0 && (
+              <div className="sx_tableWrap">
+                <table className="sx_table">
+                  <thead>
+                    <tr>
+                      <th>名称</th>
+                      <th>IP</th>
+                      <th />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visible.map((asset) => {
+                      const value = asset.ip ?? asset.name
+                      const active = host.defaultTarget === value || host.defaultTarget === asset.name || host.defaultTarget === asset.ip
+                      return (
+                        <tr key={`${asset.index ?? ''}-${value}`} className={active ? 'sx_rowActive' : undefined}>
+                          <td>{asset.name}</td>
+                          <td className="sx_hint">{asset.ip ?? '—'}</td>
+                          <td>
+                            <button
+                              type="button"
+                              className={active ? 'sx_primary' : 'sx_btn'}
+                              disabled={busy || active}
+                              onClick={() => {
+                                void (async () => {
+                                  setBusy(true)
+                                  try {
+                                    await setDefaultTarget(host.alias, value)
+                                    await load()
+                                  } catch (cause) {
+                                    setError(cause instanceof Error ? cause.message : String(cause))
+                                  } finally {
+                                    setBusy(false)
+                                  }
+                                })()
+                              }}
+                            >
+                              {active ? '直连' : '设为直连'}
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {adding ? (
+              <form
+                className="sx_assetAdd"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (assetName.trim() === '') return
+                  void (async () => {
+                    setBusy(true)
+                    try {
+                      await addAsset(host.alias, {
+                        name: assetName.trim(),
+                        ...(assetIp.trim() === '' ? {} : { ip: assetIp.trim() }),
+                      })
+                      setAssetName('')
+                      setAssetIp('')
+                      setAdding(false)
+                      await load()
+                    } catch (cause) {
+                      setError(cause instanceof Error ? cause.message : String(cause))
+                    } finally {
+                      setBusy(false)
+                    }
+                  })()
+                }}
+              >
+                <input placeholder="名称" value={assetName} onChange={(event) => { setAssetName(event.target.value) }} />
+                <input placeholder="IP" value={assetIp} onChange={(event) => { setAssetIp(event.target.value) }} />
+                <button type="submit" className="sx_primary" disabled={busy || assetName.trim() === ''}>保存</button>
+                <button type="button" className="sx_btn" onClick={() => { setAdding(false) }}>取消</button>
+              </form>
+            ) : (
+              <button type="button" className="sx_btn" onClick={() => { setAdding(true) }}>添加资源机</button>
+            )}
           </div>
-          <div className="sx_assetHead">
-            <span className="sx_otpTitle">资源机 {host.assets?.length ?? 0} 台</span>
-            <button
-              type="button"
-              className="sx_btn"
-              disabled={busy}
-              onClick={() => {
-                void (async () => {
-                  setBusy(true)
-                  setError(null)
-                  try {
-                    await liveConnect(host.alias, undefined, true)
-                  } catch (cause) {
-                    setError(cause instanceof Error ? cause.message : String(cause))
-                  } finally {
-                    setBusy(false)
-                  }
-                })()
-              }}
-            >
-              刷新资源列表
-            </button>
-          </div>
-          <input
-            className="sx_search"
-            placeholder="搜索名称或 IP"
-            value={query}
-            onChange={(event) => { setQuery(event.target.value) }}
-          />
-          {(host.assets ?? []).length === 0 && <p className="sx_hint">还没有资源机。点「刷新资源列表」过一次菜单，或下面手动添加。</p>}
-          {(host.assets ?? []).length > 0 && (
-            <div className="sx_hosts">
-              {(host.assets ?? []).filter((asset) => {
-                const needle = query.trim().toLowerCase()
-                if (needle === '') return true
-                return asset.name.toLowerCase().includes(needle) || (asset.ip ?? '').includes(needle)
-              }).map((asset) => {
-                const value = asset.ip ?? asset.name
-                const active = host.defaultTarget === value || host.defaultTarget === asset.name || host.defaultTarget === asset.ip
-                return (
-                  <button
-                    key={`${asset.index ?? ''}-${value}`}
-                    type="button"
-                    className={active ? 'sx_hostBtn sx_hostBtnActive' : 'sx_hostBtn'}
-                    disabled={busy}
-                    onClick={() => {
-                      void (async () => {
-                        setBusy(true)
-                        try {
-                          await setDefaultTarget(host.alias, value)
-                          await load()
-                        } catch (cause) {
-                          setError(cause instanceof Error ? cause.message : String(cause))
-                        } finally {
-                          setBusy(false)
-                        }
-                      })()
-                    }}
-                  >
-                    {asset.name}{asset.ip !== undefined ? `  ${asset.ip}` : ''}{active ? '  ✓ 下次直连' : ''}
-                  </button>
-                )
-              })}
-            </div>
-          )}
-          <form
-            className="sx_assetAdd"
-            onSubmit={(event) => {
-              event.preventDefault()
-              if (assetName.trim() === '') return
-              void (async () => {
-                setBusy(true)
-                try {
-                  await addAsset(host.alias, {
-                    name: assetName.trim(),
-                    ...(assetIp.trim() === '' ? {} : { ip: assetIp.trim() }),
-                  })
-                  setAssetName('')
-                  setAssetIp('')
-                  await load()
-                } catch (cause) {
-                  setError(cause instanceof Error ? cause.message : String(cause))
-                } finally {
-                  setBusy(false)
-                }
-              })()
-            }}
-          >
-            <input placeholder="资源机名称" value={assetName} onChange={(event) => { setAssetName(event.target.value) }} />
-            <input placeholder="IP，可选" value={assetIp} onChange={(event) => { setAssetIp(event.target.value) }} />
-            <button type="submit" className="sx_btn" disabled={busy || assetName.trim() === ''}>添加</button>
-          </form>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

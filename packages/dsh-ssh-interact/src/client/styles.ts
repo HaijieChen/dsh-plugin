@@ -26,8 +26,8 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
 .sx_entry[data-active] { background: var(--dsw-specific-sidebar-nav-item-active); color: var(--dsw-alias-label-primary); font-weight: 600; }
 .sx_entryIcon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
 
-.sx_panel { display: flex; flex-direction: column; height: 100%; padding: 20px 24px; gap: 16px; color: var(--dsw-alias-label-primary); }
-.sx_head { display: flex; align-items: center; gap: 12px; }
+.sx_panel { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 14px 16px 16px; gap: 10px; color: var(--dsw-alias-label-primary); overflow: auto; }
+.sx_head { display: flex; align-items: center; gap: 12px; flex: none; }
 .sx_title { margin: 0; font-size: 16px; font-weight: 600; }
 .sx_hint { margin: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
 .sx_spacer { flex: 1; }
@@ -41,9 +41,11 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
 
 .sx_error { margin: 0; font-size: 12px; color: var(--dsw-alias-state-error-primary); }
 .sx_empty { font-size: 13px; color: var(--dsw-alias-label-tertiary); padding: 24px 0; }
+.sx_tableWrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; }
 .sx_table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .sx_table th, .sx_table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
 .sx_table th { color: var(--dsw-alias-label-tertiary); font-weight: 500; }
+.sx_rowActive td { background: var(--dsw-specific-sidebar-nav-item-active, transparent); }
 .sx_actions { display: flex; gap: 8px; }
 .sx_ok { color: var(--dsw-alias-state-success-primary, #2f9e44); }
 .sx_bad { color: var(--dsw-alias-state-error-primary); }
@@ -62,30 +64,34 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
 
 .sx_card { padding: 8px 0; display: flex; flex-direction: column; gap: 10px; max-width: 440px; }
 .sx_chatOtp {
-  position: absolute; left: 16px; right: 16px; bottom: 88px; z-index: 80;
-  max-width: 440px; margin: 0 auto;
+  position: absolute; left: 50%; bottom: 88px; z-index: 80;
+  width: min(380px, calc(100% - 32px)); transform: translateX(-50%);
+  filter: drop-shadow(0 8px 24px rgba(0,0,0,.18));
 }
 .sx_otp {
-  max-width: 420px; padding: 20px; border-radius: 16px;
+  padding: 16px; border-radius: 14px;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base));
-  display: flex; flex-direction: column; gap: 12px;
+  display: flex; flex-direction: column; gap: 10px;
 }
-.sx_otpTitle { margin: 0; font-size: 15px; font-weight: 600; }
+.sx_otpTitle { margin: 0; font-size: 14px; font-weight: 600; }
 .sx_otpHint { margin: 0; font-size: 12px; color: var(--dsw-alias-label-tertiary); line-height: 1.5; white-space: pre-wrap; max-height: 72px; overflow: auto; }
 .sx_otpInput {
-  font: inherit; font-size: 28px; letter-spacing: 0.35em; text-align: center;
-  padding: 12px 8px; border-radius: 12px;
+  font: inherit; font-size: 22px; letter-spacing: 0.28em; text-align: center;
+  padding: 10px 8px; border-radius: 10px;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
 }
-.sx_hosts { display: flex; flex-direction: column; gap: 8px; max-width: 560px; max-height: 360px; overflow: auto; }
+.sx_hosts { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow: auto; }
 .sx_hostBtn {
   appearance: none; font: inherit; text-align: left; cursor: pointer;
-  padding: 10px 12px; border-radius: 10px;
+  display: flex; justify-content: space-between; gap: 12px; align-items: baseline;
+  padding: 8px 10px; border-radius: 8px;
   border: 1px solid var(--dsw-alias-border-l2);
   background: transparent; color: var(--dsw-alias-label-primary);
 }
+.sx_hostName { font-size: 13px; }
+.sx_hostMeta { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
 .sx_hostBtn:hover { background: var(--dsw-specific-sidebar-nav-item-hover); }
 .sx_hostBtnActive { border-color: var(--dsw-alias-label-primary); font-weight: 600; }
 .sx_hostBlock { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }

@@ -18,12 +18,20 @@ export function looksLikeSmsError(text: string): boolean {
   return SMS_ERROR_RE.test(text)
 }
 
+function isPlausibleHostName(name: string): boolean {
+  if (name.includes('/')) return false
+  if (/^[A-Z][a-z]+$/.test(name)) return false
+  return true
+}
+
 export function parseHostMenu(text: string): HostMenuRow[] {
   const rows: HostMenuRow[] = []
   for (const line of text.replace(ANSI_RE, '').split(/\r?\n/)) {
     const match = MENU_LINE_RE.exec(line)
     if (!match) continue
-    const row: HostMenuRow = { index: match[1]!, name: match[2]! }
+    const name = match[2]!
+    if (!isPlausibleHostName(name)) continue
+    const row: HostMenuRow = { index: match[1]!, name }
     if (match[3] !== undefined) row.ip = match[3]
     rows.push(row)
   }

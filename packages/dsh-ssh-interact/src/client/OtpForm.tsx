@@ -58,12 +58,22 @@ export function OtpForm(props: { live: LiveSnapshot; onLive: (live: LiveSnapshot
     return (
       <div className="sx_hosts">
         <p className="sx_otpTitle">选择主机</p>
+        <p className="sx_hint">点下面的机器，或直接输入序号 / IP</p>
         {error !== null && <p className="sx_error">{error}</p>}
         {(prompt.rows ?? []).map((row) => (
           <button key={row.index} type="button" className="sx_hostBtn" disabled={busy} onClick={() => { void pick(row.index) }}>
             {row.index}. {row.name}{row.ip !== undefined ? `  ${row.ip}` : ''}
           </button>
         ))}
+        <form onSubmit={(event) => { void submit(event) }}>
+          <input
+            className="sx_otpInput"
+            value={otp}
+            onChange={(event) => { setOtp(event.target.value) }}
+            placeholder="序号或 10.20.32.1"
+          />
+          <button type="submit" className="sx_primary" disabled={busy || otp.trim() === ''}>连接</button>
+        </form>
       </div>
     )
   }

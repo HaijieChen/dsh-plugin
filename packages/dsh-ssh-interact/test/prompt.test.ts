@@ -69,6 +69,10 @@ describe('parseHostMenu', () => {
       { index: '1', name: 'app-test32.1', ip: '10.20.32.1' },
     ])
   })
+
+  it('ignores log-level and path-like numbered lines', () => {
+    expect(parseHostMenu('235. Security\n1. Critical\n103. Important\n2651332. /usr/lib/jvm/java')).toEqual([])
+  })
 })
 
 describe('matchHostTarget', () => {

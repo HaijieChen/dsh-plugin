@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { addAsset, deleteHost, listHosts, liveConnect, setDefaultTarget, upsertHost, type HostSummary } from './api.ts'
 
 interface FormState {
@@ -28,11 +28,13 @@ export function HostsPanel() {
   const [hosts, setHosts] = useState<HostSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
   const [addingFor, setAddingFor] = useState<string | null>(null)
   const [assetName, setAssetName] = useState('')
   const [assetIp, setAssetIp] = useState('')
+  const aliasRef = useRef<HTMLInputElement>(null)
 
   const load = useCallback(async () => {
     try { setHosts(await listHosts()); setError(null) }
@@ -40,6 +42,12 @@ export function HostsPanel() {
   }, [])
 
   useEffect(() => { void load() }, [load])
+
+  const startAdd = (): void => {
+    setForm(emptyForm())
+    setShowAdvanced(false)
+    setTimeout(() => aliasRef.current?.focus(), 50)
+  }
 
   const save = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
@@ -53,7 +61,7 @@ export function HostsPanel() {
         ...(form.passphrase !== '' || !form.editing ? { passphrase: form.passphrase } : {}),
         defaultTarget: form.defaultTarget,
       })
-      setForm(null); await load()
+      setForm(null); setShowAdvanced(false); await load()
     } catch (c) { setError(c instanceof Error ? c.message : String(c)) }
     finally { setBusy(false) }
   }
@@ -88,37 +96,61 @@ export function HostsPanel() {
     finally { setBusy(false) }
   }
 
+  const cancelForm = (): void => { setForm(null); setShowAdvanced(false) }
+
+  /* ── Add form (rendered as a card at the top of the list) ── */
+  const addForm = form && !form.editing ? (
+    <div className="sx_card2 sx_addCard">
+      <div className="sx_formHead">
+        <span className="sx_formTitle">添加堡垒机</span>
+        <button type="button" className="sx_link" onClick={cancelForm}>取消</button>
+      </div>
+      <form className="sx_inlineForm" onSubmit={(e) => { void save(e) }}>
+        <div className="sx_formGrid">
+          <input ref={aliasRef} placeholder="别名 *" required value={form.alias} onChange={(e) => setForm({ ...form, alias: e.target.value })} />
+          <input placeholder="用户 *" required value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
+        </div>
+        <input placeholder="地址 *" required value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
+        {showAdvanced && (
+          <>
+            <div className="sx_formGrid">
+              <input placeholder="端口（默认 60022）" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
+              <input placeholder="密钥路径" value={form.keyPath} onChange={(e) => setForm({ ...form, keyPath: e.target.value })} />
+            </div>
+            <input type="password" placeholder="密钥口令" value={form.passphrase} onChange={(e) => setForm({ ...form, passphrase: e.target.value })} />
+            <input placeholder="默认目标 IP" value={form.defaultTarget} onChange={(e) => setForm({ ...form, defaultTarget: e.target.value })} />
+          </>
+        )}
+        <div className="sx_formFoot">
+          {!showAdvanced && (
+            <button type="button" className="sx_link" onClick={() => setShowAdvanced(true)}>高级选项</button>
+          )}
+          <span className="sx_spacer" />
+          <button type="submit" className="sx_primary" disabled={busy}>{busy ? '…' : '添加'}</button>
+        </div>
+      </form>
+    </div>
+  ) : null
+
   return (
     <div className="sx_panel">
       <div className="sx_head">
         <h2 className="sx_title">堡垒机</h2>
         <span className="sx_spacer" />
-        <button type="button" className="sx_primary" onClick={() => setForm(emptyForm())}>+ 添加</button>
+        {!form && <button type="button" className="sx_primary" onClick={startAdd}>+ 添加</button>}
       </div>
       {error && <p className="sx_error">{error}</p>}
 
-      {/* Edit / Add form — compact stacked */}
-      {form && (
-        <form className="sx_form" onSubmit={(e) => { void save(e) }}>
-          <div className="sx_formTitle">{form.editing ? '编辑' : '添加'}堡垒机</div>
-          <div className="sx_formGrid">
-            <input placeholder="别名 *" value={form.alias} disabled={form.editing} onChange={(e) => setForm({ ...form, alias: e.target.value })} />
-            <input placeholder="地址 *" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
-            <input placeholder="端口" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
-            <input placeholder="用户 *" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
-          </div>
-          <input placeholder="密钥路径（可选）" value={form.keyPath} onChange={(e) => setForm({ ...form, keyPath: e.target.value })} />
-          <input type="password" placeholder={form.editing ? '密钥口令（留空保留）' : '密钥口令（可选）'} value={form.passphrase} onChange={(e) => setForm({ ...form, passphrase: e.target.value })} />
-          <input placeholder="默认目标 IP（可选）" value={form.defaultTarget} onChange={(e) => setForm({ ...form, defaultTarget: e.target.value })} />
-          <div className="sx_formFoot">
-            <button type="button" className="sx_btn" onClick={() => setForm(null)}>取消</button>
-            <button type="submit" className="sx_primary" disabled={busy}>{busy ? '…' : '保存'}</button>
-          </div>
-        </form>
+      {hosts === null && !error && <p className="sx_empty">加载中…</p>}
+      {hosts?.length === 0 && !form && (
+        <div className="sx_emptyState">
+          <p className="sx_empty">还没有堡垒机</p>
+          <button type="button" className="sx_primary" onClick={startAdd}>+ 添加第一个</button>
+        </div>
       )}
 
-      {hosts === null && !error && <p className="sx_empty">加载中…</p>}
-      {hosts?.length === 0 && !form && <p className="sx_empty">还没有堡垒机</p>}
+      {/* Add form appears here — at the top of the card list */}
+      {addForm}
 
       {hosts?.map((host) => {
         const assets = [...(host.assets ?? [])].sort((a, b) => {
@@ -139,12 +171,12 @@ export function HostsPanel() {
                 <span className="sx_addr">{host.user}@{host.host}:{host.port}</span>
               </div>
               <div className="sx_actions">
-                {!isEditing && <button type="button" className="sx_link" onClick={() => setForm(fromHost(host))}>编辑</button>}
+                {!isEditing && <button type="button" className="sx_link" onClick={() => { setForm(fromHost(host)); setShowAdvanced(false) }}>编辑</button>}
                 <button type="button" className="sx_link sx_dangerLink" onClick={() => { void remove(host.alias) }}>删除</button>
               </div>
             </div>
 
-            {/* Inline edit form for this host */}
+            {/* Inline edit form */}
             {isEditing && form && (
               <form className="sx_inlineForm" onSubmit={(e) => { void save(e) }}>
                 <div className="sx_formGrid">
@@ -153,10 +185,18 @@ export function HostsPanel() {
                   <input placeholder="用户 *" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
                   <input placeholder="密钥路径" value={form.keyPath} onChange={(e) => setForm({ ...form, keyPath: e.target.value })} />
                 </div>
-                <input type="password" placeholder="密钥口令（留空保留）" value={form.passphrase} onChange={(e) => setForm({ ...form, passphrase: e.target.value })} />
-                <input placeholder="默认目标 IP" value={form.defaultTarget} onChange={(e) => setForm({ ...form, defaultTarget: e.target.value })} />
+                {showAdvanced && (
+                  <>
+                    <input type="password" placeholder="密钥口令（留空保留）" value={form.passphrase} onChange={(e) => setForm({ ...form, passphrase: e.target.value })} />
+                    <input placeholder="默认目标 IP" value={form.defaultTarget} onChange={(e) => setForm({ ...form, defaultTarget: e.target.value })} />
+                  </>
+                )}
                 <div className="sx_formFoot">
-                  <button type="button" className="sx_btn" onClick={() => setForm(null)}>取消</button>
+                  {!showAdvanced && (
+                    <button type="button" className="sx_link" onClick={() => setShowAdvanced(true)}>高级选项</button>
+                  )}
+                  <span className="sx_spacer" />
+                  <button type="button" className="sx_btn" onClick={cancelForm}>取消</button>
                   <button type="submit" className="sx_primary" disabled={busy}>{busy ? '…' : '保存'}</button>
                 </div>
               </form>

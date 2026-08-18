@@ -62,6 +62,9 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
   padding: 10px 0; border-bottom: 1px solid var(--dsw-alias-border-l2);
 }
 .sx_card2:last-child { border-bottom: none; }
+.sx_addCard { padding: 10px 0; }
+.sx_formHead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.sx_emptyState { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 32px 0; }
 .sx_hostRow { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .sx_hostInfo { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .sx_alias { font-size: 13px; font-weight: 600; }

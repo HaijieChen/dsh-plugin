@@ -52,6 +52,18 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
                 user: { type: 'string', required: true },
                 keyReady: { type: 'boolean', required: true },
                 defaultTarget: { type: 'string' },
+                assets: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      name: { type: 'string', required: true },
+                      ip: { type: 'string' },
+                      index: { type: 'string' },
+                    },
+                  },
+                },
                 createdAt: { type: 'integer', required: true },
                 updatedAt: { type: 'integer', required: true },
               },
@@ -62,7 +74,11 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
       render(_args, value) {
         const hosts = value.hosts
         if (hosts.length === 0) return text('no hosts configured')
-        return text(hosts.map((host) => `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady}`).join('\n'))
+        return text(hosts.map((host) => {
+          const target = host.defaultTarget ? ` target=${host.defaultTarget}` : ''
+          const assets = host.assets?.length ? ` assets=${host.assets.length}` : ''
+          return `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady}${target}${assets}`
+        }).join('\n'))
       },
     },
     async execute() {
@@ -116,7 +132,7 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
 
   const connect = defineTool({
     name: 'sshx_connect',
-    description: 'Connect alias through SMS then host menu. Reuses a ready session unless reset is true. The only tool that prompts the user.',
+    description: 'Connect alias through SMS. If defaultTarget or target is a known IP, login as user@IP and skip the host menu. Reuses a ready session unless reset is true. The only tool that prompts the user.',
     timeoutMs: 360000,
     parameters: {
       alias: { type: 'string', required: true, description: 'Bastion alias from sshx_add / sshx_list.' },

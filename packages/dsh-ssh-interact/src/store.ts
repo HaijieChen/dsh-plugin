@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
-import type { InteractFile, InteractHost } from './types.ts'
+import type { BastionAsset, InteractFile, InteractHost } from './types.ts'
 
 const ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 const DEFAULT_PORT = 60022
@@ -64,9 +64,31 @@ export class ConfigStore {
     if (passphrase !== undefined && passphrase !== '') entry.passphrase = passphrase
     const defaultTarget = input.defaultTarget !== undefined ? input.defaultTarget : existing?.defaultTarget
     if (defaultTarget !== undefined && defaultTarget !== '') entry.defaultTarget = defaultTarget
+    if (existing?.assets !== undefined && existing.assets.length > 0) entry.assets = existing.assets
 
     if (index >= 0) file.hosts[index] = entry
     else file.hosts.push(entry)
+    this.write(file)
+    return entry
+  }
+
+  saveAssets(alias: string, assets: BastionAsset[]): InteractHost | undefined {
+    const file = this.read()
+    const entry = file.hosts.find((host) => host.alias === alias)
+    if (entry === undefined) return undefined
+    entry.assets = assets
+    entry.updatedAt = this.now()
+    this.write(file)
+    return entry
+  }
+
+  setDefaultTarget(alias: string, target: string): InteractHost | undefined {
+    const file = this.read()
+    const entry = file.hosts.find((host) => host.alias === alias)
+    if (entry === undefined) return undefined
+    if (target.trim() === '') delete entry.defaultTarget
+    else entry.defaultTarget = target.trim()
+    entry.updatedAt = this.now()
     this.write(file)
     return entry
   }
@@ -88,6 +110,7 @@ export class ConfigStore {
     keyReady: boolean
     hasPassphrase: boolean
     defaultTarget?: string
+    assets?: BastionAsset[]
     createdAt: number
     updatedAt: number
   } {
@@ -106,6 +129,7 @@ export class ConfigStore {
     user: string
     keyReady: boolean
     defaultTarget?: string
+    assets?: BastionAsset[]
     createdAt: number
     updatedAt: number
   } {
@@ -116,6 +140,7 @@ export class ConfigStore {
       user: string
       keyReady: boolean
       defaultTarget?: string
+      assets?: BastionAsset[]
       createdAt: number
       updatedAt: number
     } = {
@@ -128,6 +153,7 @@ export class ConfigStore {
       updatedAt: entry.updatedAt,
     }
     if (entry.defaultTarget !== undefined) summary.defaultTarget = entry.defaultTarget
+    if (entry.assets !== undefined && entry.assets.length > 0) summary.assets = entry.assets
     return summary
   }
 

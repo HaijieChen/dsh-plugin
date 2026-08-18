@@ -95,6 +95,43 @@ describe('SessionHub', () => {
     expect(ask.hostCalls).toBe(1)
   })
 
+  it('persists parsed menu assets on the bastion host', async () => {
+    const store = tempStore()
+    const ask = queuedAsk(['123456'], ['1'])
+    const hub = makeHub(ask, { store })
+    await hub.connect('b1')
+    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toContain('test-enapi')
+  })
+
+  it('logs in as user@ip when defaultTarget is a known asset', async () => {
+    const store = tempStore()
+    store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
+    store.setDefaultTarget('b1', '10.20.32.1')
+    let seenUser = ''
+    const ask = queuedAsk(['123456'])
+    const hub = makeHub(ask, {
+      store,
+      openIo: async (host) => {
+        seenUser = host.user
+        let buffer = '请输入短信验证码:'
+        return {
+          write(data: string) {
+            if (data === '123456\n') buffer += '\nme@web:~$ '
+          },
+          readSince(offset: number) {
+            return buffer.slice(offset)
+          },
+          close() {},
+        }
+      },
+    })
+    const result = await hub.connect('b1')
+    expect(seenUser).toBe('me@10.20.32.1')
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('ready')
+    expect(ask.hostCalls).toBe(0)
+  })
+
   it('keeps the session on handshake timeout when the screen is not empty', async () => {
     const io: SessionIo = {
       write() {},

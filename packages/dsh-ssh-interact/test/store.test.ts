@@ -115,4 +115,16 @@ describe('ConfigStore', () => {
     expect(store.find('b1')).toBeUndefined()
     expect(store.remove('b1')).toBe(false)
   })
+
+  it('saves assets and default target without dropping them on later upsert', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const store = new ConfigStore(join(dir, 'dsh-ssh-interact.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1', index: '12' }])
+    store.setDefaultTarget('b1', '10.20.32.1')
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const kept = store.find('b1')
+    expect(kept?.assets).toEqual([{ name: 'app-test32.1', ip: '10.20.32.1', index: '12' }])
+    expect(kept?.defaultTarget).toBe('10.20.32.1')
+  })
 })

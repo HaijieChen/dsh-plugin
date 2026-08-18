@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest'
+import { loginUsername, resolveAsset } from '../src/target.ts'
+import type { InteractHost } from '../src/types.ts'
+
+const host: InteractHost = {
+  alias: 'b1',
+  host: 'bastion.example',
+  port: 60022,
+  user: 'chenhaijie',
+  assets: [
+    { name: 'app-test32.1', ip: '10.20.32.1', index: '12' },
+    { name: 'other', ip: '10.0.0.2', index: '2' },
+  ],
+  createdAt: 1,
+  updatedAt: 1,
+}
+
+describe('loginUsername', () => {
+  it('uses user@ip when target is a known asset name', () => {
+    expect(loginUsername(host.user, 'app-test32.1', host)).toBe('chenhaijie@10.20.32.1')
+  })
+
+  it('uses user@ip when target is already an IPv4', () => {
+    expect(loginUsername('me', '10.20.32.1')).toBe('me@10.20.32.1')
+  })
+
+  it('leaves the bastion user unchanged without a resolvable target', () => {
+    expect(loginUsername(host.user, undefined, host)).toBe('chenhaijie')
+    expect(loginUsername(host.user, 'unknown', host)).toBe('chenhaijie')
+  })
+})
+
+describe('resolveAsset', () => {
+  it('matches a unique name or ip', () => {
+    expect(resolveAsset(host, 'app-test32.1')?.ip).toBe('10.20.32.1')
+    expect(resolveAsset(host, '10.20.32.1')?.name).toBe('app-test32.1')
+  })
+})

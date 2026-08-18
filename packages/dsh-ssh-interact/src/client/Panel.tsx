@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { deleteHost, listHosts, upsertHost, type HostSummary } from './api.ts'
+import { deleteHost, listHosts, setDefaultTarget, upsertHost, type HostSummary } from './api.ts'
 
 interface FormState {
   alias: string
@@ -90,7 +90,7 @@ export function HostsPanel() {
     <div className="sx_panel">
       <div className="sx_head">
         <h2 className="sx_title">堡垒机</h2>
-        <p className="sx_hint">只配置主机。连接和验证码在对话里的连接卡片完成。</p>
+        <p className="sx_hint">配置堡垒机，并点选已摸到的机器作为下次直连目标。验证码仍在对话里填。</p>
         <span className="sx_spacer" />
         <button type="button" className="sx_primary" onClick={() => { setForm(emptyForm()) }}>添加</button>
       </div>
@@ -119,39 +119,53 @@ export function HostsPanel() {
       )}
       {hosts === null && error === null && <p className="sx_empty">加载中…</p>}
       {hosts !== null && hosts.length === 0 && form === null && <p className="sx_empty">还没有堡垒机。点「添加」或让 Agent 调用 sshx_add。</p>}
-      {hosts !== null && hosts.length > 0 && (
-        <table className="sx_table">
-          <thead>
-            <tr>
-              <th>别名</th>
-              <th>地址</th>
-              <th>用户</th>
-              <th>密钥</th>
-              <th>默认目标</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {hosts.map((host) => (
-              <tr key={host.alias}>
-                <td>{host.alias}</td>
-                <td>{host.host}:{host.port}</td>
-                <td>{host.user}</td>
-                <td className={host.keyPath === '' || host.keyReady ? 'sx_ok' : 'sx_bad'}>
-                  {host.keyPath === '' ? '默认/agent' : host.keyReady ? '就绪' : '缺失'}
-                </td>
-                <td>{host.defaultTarget ?? '—'}</td>
-                <td>
-                  <div className="sx_actions">
-                    <button type="button" className="sx_btn" onClick={() => { setForm(fromHost(host)) }}>编辑</button>
-                    <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {hosts !== null && hosts.length > 0 && hosts.map((host) => (
+        <div key={host.alias} className="sx_hostBlock">
+          <div className="sx_hostRow">
+            <div>
+              <strong>{host.alias}</strong>
+              <span className="sx_hint"> {host.user}@{host.host}:{host.port}</span>
+              {host.defaultTarget !== undefined && <span className="sx_ok"> 直连 {host.defaultTarget}</span>}
+            </div>
+            <div className="sx_actions">
+              <button type="button" className="sx_btn" onClick={() => { setForm(fromHost(host)) }}>编辑</button>
+              <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
+            </div>
+          </div>
+          {(host.assets ?? []).length === 0 && <p className="sx_hint">还没有机器。连一次并过完选机后会自动记下来。</p>}
+          {(host.assets ?? []).length > 0 && (
+            <div className="sx_hosts">
+              {(host.assets ?? []).map((asset) => {
+                const value = asset.ip ?? asset.name
+                const active = host.defaultTarget === value || host.defaultTarget === asset.name || host.defaultTarget === asset.ip
+                return (
+                  <button
+                    key={`${asset.index ?? ''}-${value}`}
+                    type="button"
+                    className={active ? 'sx_hostBtn sx_hostBtnActive' : 'sx_hostBtn'}
+                    disabled={busy}
+                    onClick={() => {
+                      void (async () => {
+                        setBusy(true)
+                        try {
+                          await setDefaultTarget(host.alias, value)
+                          await load()
+                        } catch (cause) {
+                          setError(cause instanceof Error ? cause.message : String(cause))
+                        } finally {
+                          setBusy(false)
+                        }
+                      })()
+                    }}
+                  >
+                    {asset.name}{asset.ip !== undefined ? `  ${asset.ip}` : ''}{active ? '  ✓ 下次直连' : ''}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ))}
     </div>
   )
 }

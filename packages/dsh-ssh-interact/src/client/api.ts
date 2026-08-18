@@ -7,6 +7,7 @@ export interface HostSummary {
   keyReady: boolean
   hasPassphrase: boolean
   defaultTarget?: string
+  assets?: Array<{ name: string; ip?: string; index?: string }>
   createdAt: number
   updatedAt: number
 }
@@ -61,6 +62,15 @@ export async function upsertHost(alias: string, input: HostWriteInput): Promise<
 
 export async function deleteHost(alias: string): Promise<void> {
   await readJson<{ ok: boolean }>(await fetch(`${BASE}/${encodeURIComponent(alias)}`, { method: 'DELETE' }))
+}
+
+export async function setDefaultTarget(alias: string, target: string): Promise<HostSummary> {
+  const body = await readJson<{ host: HostSummary }>(await fetch(`${BASE}/${encodeURIComponent(alias)}/default`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ target }),
+  }))
+  return body.host
 }
 
 export interface LiveSnapshot {

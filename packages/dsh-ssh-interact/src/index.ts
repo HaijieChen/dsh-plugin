@@ -25,7 +25,7 @@ export const Config: z<Config> = z.object({
   announceToAgent: z.boolean().default(true),
 })
 
-export const SSHX_GUIDANCE = '本机已安装 dsh-ssh-interact 插件（两阶段交互 SSH）：侧边栏「堡垒机」只负责配置主机。连接请调用 sshx_connect，验证码和选机会出现在对话里的连接卡片上，不要用系统提问弹窗、也不要让用户去侧边栏连。之后同一条 PTY 上 sshx_exec / sshx_send / sshx_read。配置存 ~/.dsh/dsh-ssh-interact.json。与 dsh-ssh 并存，不读它的主机表。不自动重连。'
+export const SSHX_GUIDANCE = '本机已安装 dsh-ssh-interact 插件（两阶段交互 SSH）：侧边栏「堡垒机」配置主机，并点选已摸到的机器作为下次直连目标。sshx_connect 有 defaultTarget/IP 时用 user@IP 跳过选机菜单，只在对话卡片里要短信。无目标时仍走菜单，解析到的机器会写入插件。之后同一条 PTY 上 sshx_exec / sshx_send / sshx_read。配置存 ~/.dsh/dsh-ssh-interact.json。与 dsh-ssh 并存。不自动重连。'
 
 export function apply(ctx: Context, config: Config = {}): void {
   if (config.enabled === false) return

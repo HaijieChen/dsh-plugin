@@ -87,6 +87,9 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
   background: transparent; color: var(--dsw-alias-label-primary);
 }
 .sx_hostBtn:hover { background: var(--dsw-specific-sidebar-nav-item-hover); }
+.sx_hostBtnActive { border-color: var(--dsw-alias-label-primary); font-weight: 600; }
+.sx_hostBlock { display: flex; flex-direction: column; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+.sx_hostRow { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .sx_ready { font-size: 13px; color: var(--dsw-alias-state-success-primary, #2f9e44); }
 `
 

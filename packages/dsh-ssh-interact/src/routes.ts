@@ -18,13 +18,25 @@ export function registerHostRoutes(ctx: Context, store: ConfigStore, gui: GuiCon
       }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const rest = url.pathname === HOSTS_PATH ? '' : url.pathname.slice(HOSTS_PATH.length + 1)
-      const alias = rest === '' ? undefined : decodeURIComponent(rest)
+      const parts = rest === '' ? [] : rest.split('/').map((part) => decodeURIComponent(part))
+      const alias = parts[0]
       try {
         if (req.method === 'GET' && alias === undefined) {
           writeJson(res, 200, { hosts: store.list().map((entry) => store.describe(entry)) })
           return
         }
-        if (req.method === 'PUT' && alias !== undefined) {
+        if (req.method === 'POST' && alias !== undefined && parts[1] === 'default') {
+          const body = await readJsonBody(req) as Record<string, unknown>
+          const target = typeof body.target === 'string' ? body.target : ''
+          const entry = store.setDefaultTarget(alias, target)
+          if (entry === undefined) {
+            writeJson(res, 404, { error: 'alias not found' })
+            return
+          }
+          writeJson(res, 200, { ok: true, host: store.describe(entry) })
+          return
+        }
+        if (req.method === 'PUT' && alias !== undefined && parts[1] === undefined) {
           const body = await readJsonBody(req)
           if (body === undefined) {
             writeJson(res, 400, { error: 'invalid JSON body' })

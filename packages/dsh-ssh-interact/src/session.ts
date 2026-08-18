@@ -9,6 +9,7 @@ import {
 } from './prompt.ts'
 import { openPtySession } from './pty.ts'
 import { expandHome, type ConfigStore } from './store.ts'
+import { loginUsername } from './target.ts'
 import type { InteractHost, SessionStatus } from './types.ts'
 
 export interface AskAgent {
@@ -160,7 +161,9 @@ export class SessionHub {
     let session: SessionRecord | undefined
     try {
       const kiAsked = { value: false }
-      const io = await this.openIo(host, { ...options, kiAsked })
+      const target = options?.target ?? host.defaultTarget
+      const loginHost = { ...host, user: loginUsername(host.user, target, host) }
+      const io = await this.openIo(loginHost, { ...options, kiAsked })
       session = {
         sessionId,
         alias,
@@ -376,6 +379,12 @@ export class SessionHub {
       if (kind === 'menu') {
         session.status = 'awaiting-host'
         const rows = parseHostMenu(screen)
+        if (rows.length > 0) {
+          this.store.saveAssets(session.alias, rows.map((row) => {
+            const asset = { name: row.name, index: row.index }
+            return row.ip === undefined ? asset : { ...asset, ip: row.ip }
+          }))
+        }
         if (rows.length === 0) {
           session.handshakeConsumed = screen.length
           session.lastError = 'host menu not parsed'

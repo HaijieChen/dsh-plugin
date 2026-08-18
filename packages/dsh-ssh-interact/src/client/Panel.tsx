@@ -13,26 +13,14 @@ interface FormState {
 }
 
 const emptyForm = (): FormState => ({
-  alias: '',
-  host: '',
-  port: '60022',
-  user: '',
-  keyPath: '',
-  passphrase: '',
-  defaultTarget: '',
-  editing: false,
+  alias: '', host: '', port: '60022', user: '',
+  keyPath: '', passphrase: '', defaultTarget: '', editing: false,
 })
 
-function fromHost(host: HostSummary): FormState {
+function fromHost(h: HostSummary): FormState {
   return {
-    alias: host.alias,
-    host: host.host,
-    port: String(host.port),
-    user: host.user,
-    keyPath: host.keyPath,
-    passphrase: '',
-    defaultTarget: host.defaultTarget ?? '',
-    editing: true,
+    alias: h.alias, host: h.host, port: String(h.port), user: h.user,
+    keyPath: h.keyPath, passphrase: '', defaultTarget: h.defaultTarget ?? '', editing: true,
   }
 }
 
@@ -42,52 +30,62 @@ export function HostsPanel() {
   const [form, setForm] = useState<FormState | null>(null)
   const [busy, setBusy] = useState(false)
   const [query, setQuery] = useState('')
-  const [adding, setAdding] = useState(false)
+  const [addingFor, setAddingFor] = useState<string | null>(null)
   const [assetName, setAssetName] = useState('')
   const [assetIp, setAssetIp] = useState('')
 
   const load = useCallback(async () => {
-    try {
-      setHosts(await listHosts())
-      setError(null)
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
+    try { setHosts(await listHosts()); setError(null) }
+    catch (c) { setError(c instanceof Error ? c.message : String(c)) }
   }, [])
 
   useEffect(() => { void load() }, [load])
 
-  const save = async (event: FormEvent): Promise<void> => {
-    event.preventDefault()
-    if (form === null) return
+  const save = async (e: FormEvent): Promise<void> => {
+    e.preventDefault()
+    if (!form) return
     const port = Number(form.port)
     setBusy(true)
     try {
       await upsertHost(form.alias.trim(), {
-        host: form.host.trim(),
-        user: form.user.trim(),
-        keyPath: form.keyPath.trim(),
+        host: form.host.trim(), user: form.user.trim(), keyPath: form.keyPath.trim(),
         port: Number.isInteger(port) ? port : undefined,
         ...(form.passphrase !== '' || !form.editing ? { passphrase: form.passphrase } : {}),
         defaultTarget: form.defaultTarget,
       })
-      setForm(null)
-      await load()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setBusy(false)
-    }
+      setForm(null); await load()
+    } catch (c) { setError(c instanceof Error ? c.message : String(c)) }
+    finally { setBusy(false) }
   }
 
   const remove = async (alias: string): Promise<void> => {
-    if (!window.confirm(`删除堡垒机 ${alias}？`)) return
+    if (!window.confirm(`删除 ${alias}？`)) return
+    try { await deleteHost(alias); await load() }
+    catch (c) { setError(c instanceof Error ? c.message : String(c)) }
+  }
+
+  const doAddAsset = async (alias: string): Promise<void> => {
+    if (assetName.trim() === '') return
+    setBusy(true)
     try {
-      await deleteHost(alias)
-      await load()
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
+      await addAsset(alias, { name: assetName.trim(), ...(assetIp.trim() ? { ip: assetIp.trim() } : {}) })
+      setAssetName(''); setAssetIp(''); setAddingFor(null); await load()
+    } catch (c) { setError(c instanceof Error ? c.message : String(c)) }
+    finally { setBusy(false) }
+  }
+
+  const doSetDefault = async (alias: string, value: string): Promise<void> => {
+    setBusy(true)
+    try { await setDefaultTarget(alias, value); await load() }
+    catch (c) { setError(c instanceof Error ? c.message : String(c)) }
+    finally { setBusy(false) }
+  }
+
+  const doRefresh = async (alias: string): Promise<void> => {
+    setBusy(true); setError(null)
+    try { await liveConnect(alias, undefined, true) }
+    catch (c) { setError(c instanceof Error ? c.message : String(c)) }
+    finally { setBusy(false) }
   }
 
   return (
@@ -95,164 +93,122 @@ export function HostsPanel() {
       <div className="sx_head">
         <h2 className="sx_title">堡垒机</h2>
         <span className="sx_spacer" />
-        <button type="button" className="sx_primary" onClick={() => { setForm(emptyForm()) }}>添加</button>
+        <button type="button" className="sx_primary" onClick={() => setForm(emptyForm())}>+ 添加</button>
       </div>
-      <p className="sx_hint">点资源机设为下次直连。验证码在对话里填。</p>
-      {error !== null && <p className="sx_error">{error}</p>}
-      {form !== null && (
-        <form className="sx_form" onSubmit={(event) => { void save(event) }}>
-          <label htmlFor="sx-alias">别名</label>
-          <input id="sx-alias" required value={form.alias} disabled={form.editing} onChange={(event) => { setForm({ ...form, alias: event.target.value }) }} />
-          <label htmlFor="sx-host">地址</label>
-          <input id="sx-host" required value={form.host} onChange={(event) => { setForm({ ...form, host: event.target.value }) }} />
-          <label htmlFor="sx-port">端口</label>
-          <input id="sx-port" required value={form.port} onChange={(event) => { setForm({ ...form, port: event.target.value }) }} />
-          <label htmlFor="sx-user">用户</label>
-          <input id="sx-user" required value={form.user} onChange={(event) => { setForm({ ...form, user: event.target.value }) }} />
-          <label htmlFor="sx-key">密钥路径</label>
-          <input id="sx-key" placeholder="可选；不填则用 ssh-agent / ~/.ssh 默认钥" value={form.keyPath} onChange={(event) => { setForm({ ...form, keyPath: event.target.value }) }} />
-          <label htmlFor="sx-pass">密钥口令</label>
-          <input id="sx-pass" type="password" placeholder={form.editing ? '留空则保留原口令' : '可选'} value={form.passphrase} onChange={(event) => { setForm({ ...form, passphrase: event.target.value }) }} />
-          <label htmlFor="sx-target">默认目标</label>
-          <input id="sx-target" placeholder="主机名或 IP，可选" value={form.defaultTarget} onChange={(event) => { setForm({ ...form, defaultTarget: event.target.value }) }} />
+      {error && <p className="sx_error">{error}</p>}
+
+      {/* Edit / Add form — compact stacked */}
+      {form && (
+        <form className="sx_form" onSubmit={(e) => { void save(e) }}>
+          <div className="sx_formTitle">{form.editing ? '编辑' : '添加'}堡垒机</div>
+          <div className="sx_formGrid">
+            <input placeholder="别名 *" value={form.alias} disabled={form.editing} onChange={(e) => setForm({ ...form, alias: e.target.value })} />
+            <input placeholder="地址 *" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
+            <input placeholder="端口" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
+            <input placeholder="用户 *" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
+          </div>
+          <input placeholder="密钥路径（可选）" value={form.keyPath} onChange={(e) => setForm({ ...form, keyPath: e.target.value })} />
+          <input type="password" placeholder={form.editing ? '密钥口令（留空保留）' : '密钥口令（可选）'} value={form.passphrase} onChange={(e) => setForm({ ...form, passphrase: e.target.value })} />
+          <input placeholder="默认目标 IP（可选）" value={form.defaultTarget} onChange={(e) => setForm({ ...form, defaultTarget: e.target.value })} />
           <div className="sx_formFoot">
-            <button type="button" className="sx_btn" onClick={() => { setForm(null) }}>取消</button>
-            <button type="submit" className="sx_primary" disabled={busy}>{busy ? '保存中…' : '保存'}</button>
+            <button type="button" className="sx_btn" onClick={() => setForm(null)}>取消</button>
+            <button type="submit" className="sx_primary" disabled={busy}>{busy ? '…' : '保存'}</button>
           </div>
         </form>
       )}
-      {hosts === null && error === null && <p className="sx_empty">加载中…</p>}
-      {hosts !== null && hosts.length === 0 && form === null && <p className="sx_empty">还没有堡垒机。点「添加」或让 Agent 调用 sshx_add。</p>}
-      {hosts !== null && hosts.length > 0 && hosts.map((host) => {
-        const assets = [...(host.assets ?? [])].sort((left, right) => {
-          const leftOn = host.defaultTarget === left.ip || host.defaultTarget === left.name
-          const rightOn = host.defaultTarget === right.ip || host.defaultTarget === right.name
-          if (leftOn !== rightOn) return leftOn ? -1 : 1
-          return left.name.localeCompare(right.name)
+
+      {hosts === null && !error && <p className="sx_empty">加载中…</p>}
+      {hosts?.length === 0 && !form && <p className="sx_empty">还没有堡垒机</p>}
+
+      {hosts?.map((host) => {
+        const assets = [...(host.assets ?? [])].sort((a, b) => {
+          const aOn = host.defaultTarget === a.ip || host.defaultTarget === a.name
+          const bOn = host.defaultTarget === b.ip || host.defaultTarget === b.name
+          return aOn !== bOn ? (aOn ? -1 : 1) : a.name.localeCompare(b.name)
         })
-        const visible = assets.filter((asset) => {
-          const needle = query.trim().toLowerCase()
-          if (needle === '') return true
-          return asset.name.toLowerCase().includes(needle) || (asset.ip ?? '').includes(needle)
-        })
+        const q = query.trim().toLowerCase()
+        const visible = q ? assets.filter(a => a.name.toLowerCase().includes(q) || (a.ip ?? '').includes(q)) : assets
+        const isEditing = form?.alias === host.alias && form.editing
+
         return (
-          <div key={host.alias} className="sx_hostBlock">
+          <div key={host.alias} className="sx_card2">
+            {/* Host header */}
             <div className="sx_hostRow">
-              <div>
-                <strong>{host.alias}</strong>
-                <span className="sx_hint"> {host.user}@{host.host}:{host.port}</span>
+              <div className="sx_hostInfo">
+                <span className="sx_alias">{host.alias}</span>
+                <span className="sx_addr">{host.user}@{host.host}:{host.port}</span>
               </div>
               <div className="sx_actions">
-                <button type="button" className="sx_btn" onClick={() => { setForm(fromHost(host)) }}>编辑</button>
-                <button type="button" className="sx_danger" onClick={() => { void remove(host.alias) }}>删除</button>
+                {!isEditing && <button type="button" className="sx_link" onClick={() => setForm(fromHost(host))}>编辑</button>}
+                <button type="button" className="sx_link sx_dangerLink" onClick={() => { void remove(host.alias) }}>删除</button>
               </div>
             </div>
-            <div className="sx_assetHead">
-              <span>资源机 {assets.length}</span>
-              {host.defaultTarget !== undefined && <span className="sx_ok">下次直连 {host.defaultTarget}</span>}
+
+            {/* Inline edit form for this host */}
+            {isEditing && form && (
+              <form className="sx_inlineForm" onSubmit={(e) => { void save(e) }}>
+                <div className="sx_formGrid">
+                  <input placeholder="地址 *" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
+                  <input placeholder="端口" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
+                  <input placeholder="用户 *" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
+                  <input placeholder="密钥路径" value={form.keyPath} onChange={(e) => setForm({ ...form, keyPath: e.target.value })} />
+                </div>
+                <input type="password" placeholder="密钥口令（留空保留）" value={form.passphrase} onChange={(e) => setForm({ ...form, passphrase: e.target.value })} />
+                <input placeholder="默认目标 IP" value={form.defaultTarget} onChange={(e) => setForm({ ...form, defaultTarget: e.target.value })} />
+                <div className="sx_formFoot">
+                  <button type="button" className="sx_btn" onClick={() => setForm(null)}>取消</button>
+                  <button type="submit" className="sx_primary" disabled={busy}>{busy ? '…' : '保存'}</button>
+                </div>
+              </form>
+            )}
+
+            {/* Resource machines */}
+            <div className="sx_assetBar">
+              <span className="sx_assetCount">{assets.length} 台资源机</span>
+              {host.defaultTarget && <span className="sx_badge">→ {host.defaultTarget}</span>}
               <span className="sx_spacer" />
-              <button
-                type="button"
-                className="sx_btn"
-                disabled={busy}
-                onClick={() => {
-                  void (async () => {
-                    setBusy(true)
-                    setError(null)
-                    try {
-                      await liveConnect(host.alias, undefined, true)
-                    } catch (cause) {
-                      setError(cause instanceof Error ? cause.message : String(cause))
-                    } finally {
-                      setBusy(false)
-                    }
-                  })()
-                }}
-              >
-                刷新
-              </button>
+              <button type="button" className="sx_link" disabled={busy} onClick={() => { void doRefresh(host.alias) }}>刷新</button>
             </div>
-            <input className="sx_search" placeholder="搜索资源机" value={query} onChange={(event) => { setQuery(event.target.value) }} />
-            {assets.length === 0 && <p className="sx_hint">还没有资源机。点「刷新」走一次菜单，或手动添加。</p>}
+
+            {assets.length > 3 && (
+              <input className="sx_search" placeholder="搜索…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            )}
+
             {visible.length > 0 && (
-              <div className="sx_tableWrap">
-                <table className="sx_table">
-                  <thead>
-                    <tr>
-                      <th>名称</th>
-                      <th>IP</th>
-                      <th />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {visible.map((asset) => {
-                      const value = asset.ip ?? asset.name
-                      const active = host.defaultTarget === value || host.defaultTarget === asset.name || host.defaultTarget === asset.ip
-                      return (
-                        <tr key={`${asset.index ?? ''}-${value}`} className={active ? 'sx_rowActive' : undefined}>
-                          <td>{asset.name}</td>
-                          <td className="sx_hint">{asset.ip ?? '—'}</td>
-                          <td>
-                            <button
-                              type="button"
-                              className={active ? 'sx_primary' : 'sx_btn'}
-                              disabled={busy || active}
-                              onClick={() => {
-                                void (async () => {
-                                  setBusy(true)
-                                  try {
-                                    await setDefaultTarget(host.alias, value)
-                                    await load()
-                                  } catch (cause) {
-                                    setError(cause instanceof Error ? cause.message : String(cause))
-                                  } finally {
-                                    setBusy(false)
-                                  }
-                                })()
-                              }}
-                            >
-                              {active ? '直连' : '设为直连'}
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
+              <div className="sx_assetList">
+                {visible.map((asset) => {
+                  const val = asset.ip ?? asset.name
+                  const on = host.defaultTarget === val || host.defaultTarget === asset.name || host.defaultTarget === asset.ip
+                  return (
+                    <div key={`${asset.index ?? ''}-${val}`} className={`sx_assetRow${on ? ' sx_assetOn' : ''}`}>
+                      <span className="sx_assetName">{asset.name}</span>
+                      <span className="sx_assetIp">{asset.ip ?? ''}</span>
+                      <button
+                        type="button"
+                        className={on ? 'sx_badge' : 'sx_link'}
+                        disabled={busy || on}
+                        onClick={() => { void doSetDefault(host.alias, val) }}
+                      >
+                        {on ? '直连中' : '设为直连'}
+                      </button>
+                    </div>
+                  )
+                })}
               </div>
             )}
-            {adding ? (
-              <form
-                className="sx_assetAdd"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  if (assetName.trim() === '') return
-                  void (async () => {
-                    setBusy(true)
-                    try {
-                      await addAsset(host.alias, {
-                        name: assetName.trim(),
-                        ...(assetIp.trim() === '' ? {} : { ip: assetIp.trim() }),
-                      })
-                      setAssetName('')
-                      setAssetIp('')
-                      setAdding(false)
-                      await load()
-                    } catch (cause) {
-                      setError(cause instanceof Error ? cause.message : String(cause))
-                    } finally {
-                      setBusy(false)
-                    }
-                  })()
-                }}
-              >
-                <input placeholder="名称" value={assetName} onChange={(event) => { setAssetName(event.target.value) }} />
-                <input placeholder="IP" value={assetIp} onChange={(event) => { setAssetIp(event.target.value) }} />
-                <button type="submit" className="sx_primary" disabled={busy || assetName.trim() === ''}>保存</button>
-                <button type="button" className="sx_btn" onClick={() => { setAdding(false) }}>取消</button>
+
+            {assets.length === 0 && <p className="sx_hint">点「刷新」走一次菜单自动发现，或手动添加</p>}
+
+            {/* Add asset inline */}
+            {addingFor === host.alias ? (
+              <form className="sx_assetAdd" onSubmit={(e) => { e.preventDefault(); void doAddAsset(host.alias) }}>
+                <input placeholder="名称 *" value={assetName} onChange={(e) => setAssetName(e.target.value)} autoFocus />
+                <input placeholder="IP" value={assetIp} onChange={(e) => setAssetIp(e.target.value)} />
+                <button type="submit" className="sx_primary" disabled={busy || !assetName.trim()}>+</button>
+                <button type="button" className="sx_link" onClick={() => setAddingFor(null)}>取消</button>
               </form>
             ) : (
-              <button type="button" className="sx_btn" onClick={() => { setAdding(true) }}>添加资源机</button>
+              <button type="button" className="sx_addAsset" onClick={() => { setAddingFor(host.alias); setAssetName(''); setAssetIp('') }}>+ 添加资源机</button>
             )}
           </div>
         )

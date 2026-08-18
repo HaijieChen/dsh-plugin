@@ -45,6 +45,7 @@ export function mountPanel(controller: PanelController): () => void {
       document.documentElement.removeAttribute('data-dsh-ssh-active')
       document.documentElement.removeAttribute('data-dsh-taskboard-active')
       document.documentElement.removeAttribute('data-dsh-vault-active')
+      document.documentElement.removeAttribute('data-dsh-release-board-active')
       document.documentElement.setAttribute(ACTIVE, '')
       document.dispatchEvent(new CustomEvent(ACTIVATE_EVENT, { detail: 'taskboard' }))
       document.dispatchEvent(new CustomEvent(ACTIVATE_EVENT, { detail: 'ssh' }))
@@ -66,7 +67,7 @@ export function mountPanel(controller: PanelController): () => void {
     const target = event.target as HTMLElement | null
     if (target === null) return
     if (target.closest('[data-dsh-sshx-entry]')) return
-    if (target.closest('[class*="sessionRow"], [class*="projectRow"], [class*="newSession"], [data-dsh-ssh-entry], [data-dsh-taskboard-entry], [data-dsh-vault-entry]')) {
+    if (target.closest('[class*="sessionRow"], [class*="projectRow"], [class*="newSession"], [data-dsh-ssh-entry], [data-dsh-taskboard-entry], [data-dsh-vault-entry], [data-dsh-release-board-entry]')) {
       controller.close()
     }
   }

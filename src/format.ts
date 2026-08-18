@@ -22,6 +22,16 @@ export function formatCountdown(resetsAt: string | null, nowIso: string): string
   return `${Math.max(1, Math.round(ms / day))}天后重置`
 }
 
+export function remainingPercent(usedPercent: number): number {
+  return Math.max(0, Math.min(100, 100 - usedPercent))
+}
+
+export function formatRemainingLabel(usedPercent: number, resetsAt: string | null, nowIso: string): string {
+  const countdown = formatCountdown(resetsAt, nowIso)
+  const remaining = remainingPercent(usedPercent)
+  return countdown.length > 0 ? `剩余 ${remaining}% · ${countdown}` : `剩余 ${remaining}%`
+}
+
 export function formatBadgeLabel(snapshot: UsageSnapshot, nowIso: string): string {
   if (snapshot.status === 'logged-out' || snapshot.status === 'expired') return 'Grok 需登录'
   if (snapshot.status === 'logging-in') return 'Grok 登录中'

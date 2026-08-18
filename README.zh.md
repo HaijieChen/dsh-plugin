@@ -1,10 +1,8 @@
 # dsh-grok-usage
 
-在 DSH Web 输入条的模型选择器右侧显示 SuperGrok 订阅周期已用百分比。
+设置 → **订阅额度** 面板展示 SuperGrok 与 Codex 的剩余百分比。未登录时点登录，走系统浏览器 OAuth。
 
-徽章文案：`Grok 37% · 3天后重置`。点击查看已用/总额、周期和重置时间。未登录时点 **登录 SuperGrok**，会执行 `grok login --oauth` 打开系统浏览器，登录态写回 `~/.grok/auth.json`。
-
-额度在会话从 running 回到 idle（一轮结束）时强制重拉；另有 5 分钟后台轮询、窗口重新可见、弹层手动刷新。登录 token 在过期前 60 秒或 billing 401/403 时自动续期。
+额度在会话从 running 回到 idle（一轮结束）时强制重拉；另有 5 分钟后台轮询与面板手动刷新。登录 token 在过期前 60 秒或 401/403 时自动续期。
 
 ## 安装
 
@@ -13,7 +11,7 @@ pnpm install && pnpm build
 dsh plugin --profile web add link:$(pwd)
 ```
 
-重启 `dsh web` 后，模型选择器右侧出现徽章。
+重启 `dsh web` 后，打开设置即可看到「订阅额度」。
 
 ## 要求
 

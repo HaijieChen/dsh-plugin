@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { badgeTone, formatBadgeLabel, formatCountdown } from '../src/format.ts'
+import { badgeTone, formatBadgeLabel, formatCountdown, formatRemainingLabel, remainingPercent } from '../src/format.ts'
 import { emptySnapshot } from '../src/parse.ts'
 
 const NOW = '2026-08-17T12:00:00.000Z'
@@ -31,6 +31,20 @@ describe('formatCountdown', () => {
   it('returns empty string when reset time is missing or past', () => {
     expect(formatCountdown(null, NOW)).toBe('')
     expect(formatCountdown('2026-08-17T11:00:00.000Z', NOW)).toBe('')
+  })
+})
+
+describe('remainingPercent', () => {
+  it('converts used percent to remaining', () => {
+    expect(remainingPercent(87)).toBe(13)
+    expect(remainingPercent(0)).toBe(100)
+    expect(remainingPercent(100)).toBe(0)
+  })
+})
+
+describe('formatRemainingLabel', () => {
+  it('shows remaining percent and countdown', () => {
+    expect(formatRemainingLabel(87, '2026-08-20T12:00:00.000Z', NOW)).toBe('剩余 13% · 3天后重置')
   })
 })
 

@@ -1,6 +1,6 @@
 # dsh-codex-usage
 
-Show Codex / ChatGPT subscription usage beside the DSH Web model picker. The badge uses the tighter window when both a 5-hour and weekly limit exist.
+Host-only usage APIs for Codex. The combined Settings → Subscription usage panel in `dsh-grok-usage` displays remaining Codex quota.
 
 ## Install
 

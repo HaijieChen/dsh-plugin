@@ -30,6 +30,8 @@ export function applyEverythingOAuthTokens(
   }
 }
 
+const writeQueues = new Map<string, Promise<void>>()
+
 export async function writeEverythingOAuthTokens(
   path: string,
   keys: readonly string[],
@@ -39,8 +41,14 @@ export async function writeEverythingOAuthTokens(
     writeJson: (path: string, json: unknown, mode: number) => Promise<void>
   },
 ): Promise<void> {
-  const document = JSON.parse(await io.readText(path)) as unknown
-  await io.writeJson(path, applyEverythingOAuthTokens(document, keys, tokens), 0o600)
+  const previous = writeQueues.get(path) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(async () => {
+    const text = await io.readText(path)
+    const document = JSON.parse(text) as unknown
+    await io.writeJson(path, applyEverythingOAuthTokens(document, keys, tokens), 0o600)
+  })
+  writeQueues.set(path, next)
+  await next
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

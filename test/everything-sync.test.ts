@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applyEverythingOAuthTokens } from '../src/everything-sync.ts'
+import { applyEverythingOAuthTokens, writeEverythingOAuthTokens } from '../src/everything-sync.ts'
 
 describe('applyEverythingOAuthTokens', () => {
   it('updates existing oauth credentials and leaves other keys alone', () => {
@@ -39,6 +39,30 @@ describe('applyEverythingOAuthTokens', () => {
       expires: 2,
     })
     expect(next.credentials['grok-oauth']).toBeUndefined()
+  })
+})
+
+describe('writeEverythingOAuthTokens', () => {
+  it('serializes concurrent writes so both tokens land', async () => {
+    let stored = JSON.stringify({
+      version: 1,
+      credentials: {
+        'grok-oauth': { type: 'oauth', access: 'old-grok', refresh: 'rg', expires: 1 },
+        'codex-oauth': { type: 'oauth', access: 'old-codex', refresh: 'rc', expires: 1 },
+      },
+      routes: {},
+    })
+    const io = {
+      readText: async () => stored,
+      writeJson: async (_path: string, json: unknown) => { stored = JSON.stringify(json) },
+    }
+    await Promise.all([
+      writeEverythingOAuthTokens('/fake', ['grok-oauth'], { access: 'new-grok', refresh: 'rg2', expires: 99 }, io),
+      writeEverythingOAuthTokens('/fake', ['codex-oauth'], { access: 'new-codex', refresh: 'rc2', expires: 88 }, io),
+    ])
+    const result = JSON.parse(stored) as { credentials: Record<string, unknown> }
+    expect(field(result.credentials['grok-oauth'], 'access')).toBe('new-grok')
+    expect(field(result.credentials['codex-oauth'], 'access')).toBe('new-codex')
   })
 })
 

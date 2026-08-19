@@ -97,6 +97,20 @@ describe('UsageStore', () => {
     expect(calls).toEqual(['refresh', 'billing:new-tok'])
   })
 
+  it('pushes the live token into the model auth store', async () => {
+    const synced: string[] = []
+    const store = new UsageStore({
+      ttlMs: 0,
+      now: () => NOW,
+      loadAuth: async () => ({ kind: 'ready', entry }),
+      fetchBilling: async () => emptySnapshot('ok', null, { percent: 4, fetchedAt: new Date(NOW).toISOString() }),
+      refreshAuth: async (current) => current,
+      syncModelAuth: async (current) => { synced.push(current.key) },
+    })
+    await store.getStatus()
+    expect(synced).toEqual(['tok'])
+  })
+
   it('marks the snapshot expired when the model oauth token is stale', async () => {
     const store = new UsageStore({
       ttlMs: 0,

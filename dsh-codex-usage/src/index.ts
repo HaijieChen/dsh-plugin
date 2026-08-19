@@ -5,6 +5,7 @@ import { DEFAULT_AUTH_PATH, loadCodexAuth, refreshCodexAuth } from './auth.ts'
 import { fetchUsage } from './billing.ts'
 import { importEverythingOAuth } from './everything-import.ts'
 import { everythingOAuthPath } from './everything-store.ts'
+import { writeEverythingOAuthTokens } from './everything-sync.ts'
 import { CodexLoginRunner } from './login.ts'
 import { everythingOAuthExpired } from './model-auth.ts'
 import { registerUsageRoutes } from './routes.ts'
@@ -69,6 +70,23 @@ export function apply(ctx: Context, config: Config = {}): void {
         fetchImpl: fetch,
         writeJson: writeAuthJson,
       })
+    },
+    syncModelAuth: async (entry) => {
+      const last = entry.lastRefresh === null ? Number.NaN : Date.parse(entry.lastRefresh)
+      const expires = Number.isFinite(last) ? last + 8 * 24 * 60 * 60 * 1000 : Date.now() + 3_600_000
+      await writeEverythingOAuthTokens(
+        everythingOAuthPath(),
+        ['codex-oauth', 'openai-codex'],
+        {
+          access: entry.accessToken,
+          refresh: entry.refreshToken,
+          expires,
+        },
+        {
+          readText: (path) => readFile(path, 'utf8'),
+          writeJson: writeAuthJson,
+        },
+      ).catch(() => undefined)
     },
     modelAuthExpired: async () => {
       try {

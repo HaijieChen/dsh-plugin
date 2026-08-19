@@ -9,6 +9,7 @@ export interface UsageStoreDeps {
   loadAuth: () => Promise<AuthKind>
   fetchUsage: (entry: CodexAuthEntry) => Promise<UsageSnapshot>
   refreshAuth: (entry: CodexAuthEntry) => Promise<CodexAuthEntry>
+  syncModelAuth?: (entry: CodexAuthEntry) => Promise<void>
   modelAuthExpired?: () => Promise<boolean>
 }
 
@@ -67,6 +68,9 @@ export class UsageStore {
       } catch {
         return emptySnapshot('expired', '请先登录 Codex', { email: entry.email })
       }
+    }
+    if (this.deps.syncModelAuth !== undefined) {
+      await this.deps.syncModelAuth(entry)
     }
     let snapshot = withIdentity(await this.deps.fetchUsage(entry), entry)
     if (snapshot.status === 'expired') {

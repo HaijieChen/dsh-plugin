@@ -10,6 +10,7 @@ export interface UsageStoreDeps {
   loadAuth: () => Promise<AuthKind>
   fetchBilling: (token: string) => Promise<UsageSnapshot>
   refreshAuth: (entry: GrokAuthEntry) => Promise<GrokAuthEntry>
+  syncModelAuth?: (entry: GrokAuthEntry) => Promise<void>
   modelAuthExpired?: () => Promise<boolean>
 }
 
@@ -75,6 +76,9 @@ export class UsageStore {
       } catch {
         return emptySnapshot('expired', '请先登录 SuperGrok', { email: entry.email })
       }
+    }
+    if (this.deps.syncModelAuth !== undefined) {
+      await this.deps.syncModelAuth(entry)
     }
     let snapshot = await this.deps.fetchBilling(entry.key)
     snapshot = withIdentity(snapshot, entry)

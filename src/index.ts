@@ -11,6 +11,7 @@ import { DEFAULT_AUTH_PATH, loadGrokAuth, refreshGrokAuth } from './auth.ts'
 import { fetchBilling } from './billing.ts'
 import { importEverythingOAuth } from './everything-import.ts'
 import { everythingOAuthPath } from './everything-store.ts'
+import { writeEverythingOAuthTokens } from './everything-sync.ts'
 import { GrokLoginRunner } from './login.ts'
 import { everythingOAuthExpired } from './model-auth.ts'
 import { registerUsageRoutes } from './routes.ts'
@@ -68,6 +69,22 @@ export function apply(ctx: Context, config: Config = {}): void {
         fetchImpl: fetch,
         writeJson: writeAuthJson,
       })
+    },
+    syncModelAuth: async (entry) => {
+      const expires = entry.expiresAt === null ? Date.now() + 3_600_000 : Date.parse(entry.expiresAt)
+      await writeEverythingOAuthTokens(
+        everythingOAuthPath(),
+        ['grok-oauth', 'xai'],
+        {
+          access: entry.key,
+          refresh: entry.refreshToken,
+          expires: Number.isFinite(expires) ? expires : Date.now() + 3_600_000,
+        },
+        {
+          readText: (path) => readFile(path, 'utf8'),
+          writeJson: writeAuthJson,
+        },
+      ).catch(() => undefined)
     },
     modelAuthExpired: async () => {
       try {

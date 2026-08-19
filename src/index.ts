@@ -9,7 +9,10 @@ declare module '@deepseek-ai/cordis' {
 }
 import { DEFAULT_AUTH_PATH, loadGrokAuth, refreshGrokAuth } from './auth.ts'
 import { fetchBilling } from './billing.ts'
+import { importEverythingOAuth } from './everything-import.ts'
+import { everythingOAuthPath } from './everything-store.ts'
 import { GrokLoginRunner } from './login.ts'
+import { everythingOAuthExpired } from './model-auth.ts'
 import { registerUsageRoutes } from './routes.ts'
 import { UsageStore } from './store.ts'
 
@@ -33,6 +36,17 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (!enabled) return
 
   const login = new GrokLoginRunner()
+  const wait = login.wait.bind(login)
+  login.wait = async () => {
+    const result = await wait()
+    if (result.ok) {
+      await importEverythingOAuth('live:grok-auth', {
+        origin: `http://127.0.0.1:${ctx.webServer.port}`,
+        fetchImpl: fetch,
+      })
+    }
+    return result
+  }
   const store = new UsageStore({
     ttlMs: pollIntervalMs,
     now: () => Date.now(),
@@ -54,6 +68,14 @@ export function apply(ctx: Context, config: Config = {}): void {
         fetchImpl: fetch,
         writeJson: writeAuthJson,
       })
+    },
+    modelAuthExpired: async () => {
+      try {
+        const text = await readFile(everythingOAuthPath(), 'utf8')
+        return everythingOAuthExpired(JSON.parse(text) as unknown, ['grok-oauth', 'xai'], Date.now())
+      } catch {
+        return false
+      }
     },
   })
 

@@ -1,4 +1,5 @@
 import { tokenNeedsRefresh, type AuthKind } from './auth.ts'
+import { MODEL_AUTH_EXPIRED, overlayModelAuth } from './model-auth.ts'
 import { emptySnapshot } from './parse.ts'
 import type { CodexAuthEntry, UsageSnapshot } from './types.ts'
 
@@ -8,6 +9,7 @@ export interface UsageStoreDeps {
   loadAuth: () => Promise<AuthKind>
   fetchUsage: (entry: CodexAuthEntry) => Promise<UsageSnapshot>
   refreshAuth: (entry: CodexAuthEntry) => Promise<CodexAuthEntry>
+  modelAuthExpired?: () => Promise<boolean>
 }
 
 interface Cache {
@@ -77,6 +79,9 @@ export class UsageStore {
     }
     if (snapshot.status === 'unavailable' && this.lastOk !== undefined) {
       return { ...this.lastOk, message: snapshot.message }
+    }
+    if (this.deps.modelAuthExpired !== undefined && await this.deps.modelAuthExpired()) {
+      return overlayModelAuth(snapshot, true, MODEL_AUTH_EXPIRED)
     }
     return snapshot
   }

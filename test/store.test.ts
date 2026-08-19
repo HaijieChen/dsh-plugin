@@ -97,6 +97,21 @@ describe('UsageStore', () => {
     expect(calls).toEqual(['refresh', 'billing:new-tok'])
   })
 
+  it('marks the snapshot expired when the model oauth token is stale', async () => {
+    const store = new UsageStore({
+      ttlMs: 0,
+      now: () => NOW,
+      loadAuth: async () => ({ kind: 'ready', entry }),
+      fetchBilling: async () => emptySnapshot('ok', null, { percent: 12, fetchedAt: new Date(NOW).toISOString() }),
+      refreshAuth: async (current) => current,
+      modelAuthExpired: async () => true,
+    })
+    const snapshot = await store.getStatus()
+    expect(snapshot.status).toBe('expired')
+    expect(snapshot.message).toBe('模型登录已过期，请重新登录')
+    expect(snapshot.percent).toBe(12)
+  })
+
   it('returns logged-out when auth is missing', async () => {
     const store = new UsageStore({
       ttlMs: 300_000,

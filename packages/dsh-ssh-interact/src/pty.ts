@@ -167,10 +167,18 @@ export function openPtySession(
       else notifyRemoteClose()
     })
     client.on('close', () => {
-      if (settled) notifyRemoteClose()
+      if (!settled) {
+        fail(new Error('SSH connection closed before ready'))
+        return
+      }
+      notifyRemoteClose()
     })
     client.on('end', () => {
-      if (settled) notifyRemoteClose()
+      if (!settled) {
+        fail(new Error('SSH connection closed before ready'))
+        return
+      }
+      notifyRemoteClose()
     })
     client.connect(buildConnectConfig(host, DEFAULT_READY_TIMEOUT_MS))
   })

@@ -51,10 +51,14 @@ function writeClientKey(): string {
 }
 
 function startFakeBastion(
-  mode: 'pty-sms' | 'keyboard-sms' | 'keyboard-password',
+  mode: 'pty-sms' | 'keyboard-sms' | 'keyboard-password' | 'close-before-ready',
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const server = new Server({ hostKeys: [HOST_KEY] }, (client) => {
     client.on('authentication', (ctx) => {
+      if (mode === 'close-before-ready') {
+        client.end()
+        return
+      }
       if (mode === 'keyboard-password') {
         if (ctx.method !== 'keyboard-interactive') {
           ctx.reject(['keyboard-interactive'])
@@ -203,6 +207,28 @@ describe('fake bastion', () => {
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
   }, 20_000)
+
+  it('rejects when the server closes before authentication completes', async () => {
+    const bastion = await startFakeBastion('close-before-ready')
+    closers.push(bastion.close)
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(new Error('test timeout')), 1_500)
+    const host = {
+      alias: 'b1',
+      host: '127.0.0.1',
+      port: bastion.port,
+      user: 'me',
+      keyPath: writeClientKey(),
+      createdAt: 1,
+      updatedAt: 1,
+    }
+
+    try {
+      await expect(openPtySession(host, { signal: controller.signal })).rejects.toThrow(/closed before ready/i)
+    } finally {
+      clearTimeout(timeout)
+    }
+  }, 5_000)
 
   it('rejects a non-SMS keyboard-interactive prompt without hanging', async () => {
     const bastion = await startFakeBastion('keyboard-password')

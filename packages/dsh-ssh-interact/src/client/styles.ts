@@ -136,8 +136,11 @@ html[data-dsh-sshx-active]:not([data-dsh-ssh-active]):not([data-dsh-taskboard-ac
 /* ── Chat OTP overlay ── */
 .sx_card { padding: 8px 0; display: flex; flex-direction: column; gap: 10px; max-width: 440px; }
 .sx_chatOtp {
-  position: absolute; left: 50%; bottom: 88px; z-index: 80;
-  width: min(380px, calc(100% - 32px)); transform: translateX(-50%);
+  box-sizing: border-box;
+  width: calc(100% - var(--dsh-composer-side-clearance, 16px) * 2);
+  max-width: var(--dsh-composer-card-max-width, 780px);
+  margin: 0 auto;
+  padding: 0 8px;
   filter: drop-shadow(0 8px 24px rgba(0,0,0,.18));
 }
 .sx_otp {

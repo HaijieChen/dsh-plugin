@@ -132,6 +132,39 @@ describe('SessionHub', () => {
     expect(ask.hostCalls).toBe(0)
   })
 
+  it('falls back to the bastion user when user@ip auth fails before MFA', async () => {
+    const store = tempStore()
+    store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
+    store.setDefaultTarget('b1', '10.20.32.1')
+    const seenUsers: string[] = []
+    const ask = queuedAsk(['123456'])
+    const hub = makeHub(ask, {
+      store,
+      openIo: async (host) => {
+        seenUsers.push(host.user)
+        if (host.user.includes('@')) throw new Error('remote closed before authentication')
+        let buffer = '请输入短信验证码:'
+        return {
+          write(data: string) {
+            if (data === '123456\n') buffer += '\n[1] app-test32.1  10.20.32.1\n请选择主机:'
+            if (data === '1\n') buffer += '\nme@web:~$ '
+          },
+          readSince(offset: number) { return buffer.slice(offset) },
+          close() {},
+        }
+      },
+    })
+
+    const result = await hub.connect('b1')
+
+    expect(seenUsers).toEqual(['me@10.20.32.1', 'me'])
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('ready')
+    expect(result.target).toBe('app-test32.1')
+    expect(ask.smsCalls).toBe(1)
+    expect(ask.hostCalls).toBe(0)
+  })
+
   it('discover login keeps the bastion user so the resource menu can be saved', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])

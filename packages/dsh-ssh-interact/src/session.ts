@@ -163,7 +163,16 @@ export class SessionHub {
       const kiAsked = { value: false }
       const target = options?.discover === true ? undefined : (options?.target ?? host.defaultTarget)
       const loginHost = { ...host, user: loginUsername(host.user, target, host) }
-      const io = await this.openIo(loginHost, { ...options, kiAsked })
+      let io: SessionIo
+      try {
+        io = await this.openIo(loginHost, { ...options, kiAsked })
+      } catch (error) {
+        const canFallback = loginHost.user !== host.user
+          && !kiAsked.value
+          && options?.signal?.aborted !== true
+        if (!canFallback) throw error
+        io = await this.openIo(host, { ...options, kiAsked })
+      }
       session = {
         sessionId,
         alias,

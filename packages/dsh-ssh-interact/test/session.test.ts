@@ -192,6 +192,42 @@ describe('SessionHub', () => {
     expect(result.status).toBe('ready')
   })
 
+  it('activates a GateShell row once after the jump redraws the menu', async () => {
+    const writes: string[] = []
+    let enters = 0
+    let buffer = [
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root',
+    ].join('\n')
+    const io: SessionIo = {
+      write(data) {
+        writes.push(data)
+        if (data !== '\r') return
+        enters++
+        if (enters === 1) {
+          buffer += '\nJump: Use ":{number}<Enter>" to jump to line {number}.\n'
+            + '  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root'
+        } else if (enters === 2) {
+          buffer += '\nroot@web:~# '
+        }
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk([]), {
+      openIo: async () => io,
+      handshakeTimeoutMs: 300,
+      execTimeoutMs: 500,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.connect('b1', { target: '10.20.32.1' })
+
+    expect(writes).toEqual([':', '2', '4', '\r', '\r'])
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('ready')
+  })
+
   it('discover login keeps the bastion user so the resource menu can be saved', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])

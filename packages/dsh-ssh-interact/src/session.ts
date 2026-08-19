@@ -344,6 +344,8 @@ export class SessionHub {
     const ask = options?.ask ?? this.ask
     let consumed = session.handshakeConsumed
     let smsAttempts = 0
+    let menuSelected = false
+    let gateShellNeedsActivation = false
     let nextTimeout = options?.postAuth === true ? this.execTimeoutMs : this.handshakeTimeoutMs
 
     while (true) {
@@ -387,6 +389,22 @@ export class SessionHub {
 
       if (kind === 'menu') {
         session.status = 'awaiting-host'
+        if (menuSelected) {
+          if (detectShellPrompt(recent)) {
+            session.status = 'ready'
+            session.lastUsed = this.now()
+            session.readOffset = screen.length
+            return toConnectResult(session, true)
+          }
+          consumed = screen.length
+          session.handshakeConsumed = consumed
+          if (gateShellNeedsActivation) {
+            session.io.write('\r')
+            gateShellNeedsActivation = false
+          }
+          nextTimeout = this.execTimeoutMs
+          continue
+        }
         const rows = parseHostMenu(screen)
         if (rows.length > 0) {
           this.store.saveAssets(session.alias, rows.map((row) => {
@@ -420,6 +438,7 @@ export class SessionHub {
         consumed = screen.length
         session.handshakeConsumed = consumed
         if (isGateShellMenu(screen) && /^\d+$/.test(answer)) {
+          gateShellNeedsActivation = true
           const command = `:${Number.parseInt(answer, 10)}\r`
           for (const key of command) {
             session.io.write(key)
@@ -428,6 +447,7 @@ export class SessionHub {
         } else {
           session.io.write(`${answer}\n`)
         }
+        menuSelected = true
         nextTimeout = this.execTimeoutMs
         continue
       }

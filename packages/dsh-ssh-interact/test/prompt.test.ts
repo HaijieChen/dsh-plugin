@@ -70,6 +70,30 @@ describe('parseHostMenu', () => {
     ])
   })
 
+  it('parses Alibaba colon rows and deduplicates resource accounts by IP', () => {
+    const menu = [
+      '  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root  3DM游戏测试',
+      '  025: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  sdm   3DM游戏测试',
+    ].join('\n')
+
+    expect(parseHostMenu(menu)).toEqual([
+      { index: '024', name: 'launch-advisor-20250731-app-test32.1', ip: '10.20.32.1' },
+    ])
+  })
+
+  it('parses Alibaba rows separated by terminal cursor movement', () => {
+    const screen = [
+      'help text without a newline',
+      '\u001b[1B\u001b[1024D\u001b[K  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root',
+      '\u001b[1B\u001b[1024D\u001b[K  025: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  sdm',
+    ].join('')
+
+    expect(parseHostMenu(screen)).toEqual([
+      { index: '024', name: 'launch-advisor-20250731-app-test32.1', ip: '10.20.32.1' },
+    ])
+    expect(classifyPrompt(screen)).toBe('menu')
+  })
+
   it('ignores log-level and path-like numbered lines', () => {
     expect(parseHostMenu('235. Security\n1. Critical\n103. Important\n2651332. /usr/lib/jvm/java')).toEqual([])
   })

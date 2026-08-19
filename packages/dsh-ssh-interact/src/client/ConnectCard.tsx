@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { liveStatus, type LiveSnapshot } from './api.ts'
+import { OtpForm } from './OtpForm.tsx'
 import { ensureCss } from './styles.ts'
 
 interface ConnectCardProps {
@@ -29,15 +30,20 @@ export function ConnectCard(props: ConnectCardProps) {
     }
   }, [])
 
-  const label = live.prompt?.kind === 'sms'
-    ? '等待短信验证码…'
-    : live.prompt?.kind === 'host'
-      ? '等待选择资源机…'
-      : live.status === 'ready'
-        ? `已连接${live.target !== undefined ? ` ${live.target}` : ''}`
-        : settled
-          ? '连接已结束'
-          : '正在连接…'
+  // When there's a pending prompt (SMS or host selection), show the interactive form
+  if (live.prompt !== undefined) {
+    return (
+      <div className="sx_card">
+        <OtpForm live={live} onLive={setLive} />
+      </div>
+    )
+  }
+
+  const label = live.status === 'ready'
+    ? `已连接${live.target !== undefined ? ` ${live.target}` : ''}`
+    : settled
+      ? '连接已结束'
+      : '正在连接…'
 
   return (
     <div className="sx_card">

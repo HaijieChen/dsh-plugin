@@ -419,7 +419,15 @@ export class SessionHub {
         }
         consumed = screen.length
         session.handshakeConsumed = consumed
-        session.io.write(`${answer}\n`)
+        if (isGateShellMenu(screen) && /^\d+$/.test(answer)) {
+          const command = `:${Number.parseInt(answer, 10)}\r`
+          for (const key of command) {
+            session.io.write(key)
+            await sleep(this.waitSliceMs, options?.signal)
+          }
+        } else {
+          session.io.write(`${answer}\n`)
+        }
         nextTimeout = this.execTimeoutMs
         continue
       }
@@ -573,6 +581,10 @@ function fail(alias: string, error: string, sessionId?: string): ConnectResult {
   const result: ConnectResult = { ok: false, alias, status: 'closed', error }
   if (sessionId !== undefined) result.sessionId = sessionId
   return result
+}
+
+function isGateShellMenu(screen: string): boolean {
+  return /GateShell|Jump:\s*Use\s+":\{number\}/i.test(screen)
 }
 
 function resolveChosenTarget(rows: HostMenuRow[], answer: string): string {

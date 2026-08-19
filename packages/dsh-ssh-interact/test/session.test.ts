@@ -165,6 +165,33 @@ describe('SessionHub', () => {
     expect(ask.hostCalls).toBe(0)
   })
 
+  it('paces a GateShell jump command and submits it with carriage return', async () => {
+    const writes: string[] = []
+    let buffer = [
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root',
+    ].join('\n')
+    const io: SessionIo = {
+      write(data) {
+        writes.push(data)
+        if (data === '\r') buffer += '\nroot@web:~# '
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk([]), {
+      openIo: async () => io,
+      handshakeTimeoutMs: 300,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.connect('b1', { target: '10.20.32.1' })
+
+    expect(writes).toEqual([':', '2', '4', '\r'])
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('ready')
+  })
+
   it('discover login keeps the bastion user so the resource menu can be saved', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])

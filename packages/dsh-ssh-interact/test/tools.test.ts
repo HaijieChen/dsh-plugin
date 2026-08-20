@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AskUser, SessionIo } from '../src/session.ts'
 import { SessionHub } from '../src/session.ts'
+import { SSHX_GUIDANCE } from '../src/index.ts'
 import { ConfigStore } from '../src/store.ts'
 import { createTools } from '../src/tools.ts'
 
@@ -27,18 +28,12 @@ function scriptedIo(): SessionIo {
   }
 }
 
-function queuedAsk(sms: string[], host: string[] = ['1']): AskUser {
+function queuedAsk(sms: string[]): AskUser {
   const smsQueue = [...sms]
-  const hostQueue = [...host]
   return {
     async sms() {
       const next = smsQueue.shift()
       if (next === undefined) throw new Error('用户未提供验证码')
-      return next
-    },
-    async chooseHost() {
-      const next = hostQueue.shift()
-      if (next === undefined) throw new Error('用户未选择主机')
       return next
     },
   }
@@ -66,7 +61,7 @@ describe('createTools', () => {
     const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
     const hub = new SessionHub({
       store,
-      ask: queuedAsk(['123456'], ['1']),
+      ask: queuedAsk(['123456']),
       openIo: async () => scriptedIo(),
       waitSliceMs: 50,
     })
@@ -89,6 +84,9 @@ describe('createTools', () => {
       'sshx_close',
     ])
     expect(byName.sshx_connect?.timeoutMs).toBe(360000)
+    expect(SSHX_GUIDANCE).toContain('云效流水线')
+    expect(SSHX_GUIDANCE).toContain('不要让用户选择资源机')
+    expect(byName.sshx_connect?.description).toContain('Only SMS')
   })
 
   it('sshx_add then sshx_list shows alias and keyReady', async () => {
@@ -124,7 +122,7 @@ describe('createTools', () => {
     expect(JSON.stringify(value)).not.toContain('s3cret-pass')
   })
 
-  it('sshx_connect without target goes ready', async () => {
+  it('sshx_connect without target returns the menu to the agent', async () => {
     const { byName, keyPath } = setup()
     await byName.sshx_add!.execute(
       { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
@@ -133,9 +131,11 @@ describe('createTools', () => {
     const result = (await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())) as {
       ok: boolean
       status: string
+      error?: string
     }
-    expect(result.ok).toBe(true)
-    expect(result.status).toBe('ready')
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result.error).toBe('target is required')
   })
 
   it('sshx_exec whoami stdout contains root', async () => {
@@ -144,7 +144,7 @@ describe('createTools', () => {
       { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
       runCtx(),
     )
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     const result = (await byName.sshx_exec!.execute(
       { alias: 'b1', command: 'whoami' },
       runCtx(),
@@ -158,7 +158,7 @@ describe('createTools', () => {
       { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
       runCtx(),
     )
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     const result = (await byName.sshx_sessions!.execute({}, runCtx())) as {
       sessions: Array<{ status: string }>
     }
@@ -171,7 +171,7 @@ describe('createTools', () => {
       { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
       runCtx(),
     )
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     await byName.sshx_close!.execute({ alias: 'b1' }, runCtx())
     const result = (await byName.sshx_exec!.execute(
       { alias: 'b1', command: 'whoami' },
@@ -187,7 +187,7 @@ describe('createTools', () => {
       { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
       runCtx(),
     )
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     const sent = (await byName.sshx_send!.execute({ alias: 'b1', data: 'x' }, runCtx())) as {
       ok: boolean
     }
@@ -216,7 +216,7 @@ describe('createTools', () => {
     }
     const hub = new SessionHub({
       store,
-      ask: queuedAsk(['123456'], ['1']),
+      ask: queuedAsk(['123456']),
       openIo: async () => io,
       waitSliceMs: 50,
     })
@@ -253,7 +253,7 @@ describe('createTools', () => {
     }
     const hub = new SessionHub({
       store,
-      ask: queuedAsk(['123456'], ['1']),
+      ask: queuedAsk(['123456']),
       openIo: async () => io,
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
@@ -261,7 +261,7 @@ describe('createTools', () => {
     hubs.push(hub)
     const tools = createTools(hub, store)
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     const ac = new AbortController()
     const started = Date.now()
     const pending = byName.sshx_exec!.execute(
@@ -302,7 +302,7 @@ describe('createTools', () => {
     }
     const hub = new SessionHub({
       store,
-      ask: queuedAsk(['123456'], ['1']),
+      ask: queuedAsk(['123456']),
       openIo: async () => io,
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
@@ -310,7 +310,7 @@ describe('createTools', () => {
     hubs.push(hub)
     const tools = createTools(hub, store)
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     const ac = new AbortController()
     const started = Date.now()
     const pending = byName.sshx_send!.execute(
@@ -345,7 +345,7 @@ describe('createTools', () => {
     }
     const hub = new SessionHub({
       store,
-      ask: queuedAsk(['123456'], ['1']),
+      ask: queuedAsk(['123456']),
       openIo: async () => io,
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
@@ -353,7 +353,7 @@ describe('createTools', () => {
     hubs.push(hub)
     const tools = createTools(hub, store)
     const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool]))
-    await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())
+    await byName.sshx_connect!.execute({ alias: 'b1', target: '115.227.41.21' }, runCtx())
     const ac = new AbortController()
     const started = Date.now()
     const pending = byName.sshx_read!.execute(

@@ -20,22 +20,14 @@ u3jDCI7rh26bFXZrUiApAAAAB3Rlc3RpbmcBAgMEBQY=
 
 const MENU = '[1] test-enapi  115.227.41.21\n[2] other  10.0.0.2\n请选择主机:'
 
-function queuedAsk(sms: string[], host: string[] = ['1']): AskUser & { smsCalls: number; hostCalls: number } {
+function queuedAsk(sms: string[]): AskUser & { smsCalls: number } {
   const smsQueue = [...sms]
-  const hostQueue = [...host]
   const ask = {
     smsCalls: 0,
-    hostCalls: 0,
     async sms() {
       ask.smsCalls++
       const next = smsQueue.shift()
       if (next === undefined) throw new Error('用户未提供验证码')
-      return next
-    },
-    async chooseHost() {
-      ask.hostCalls++
-      const next = hostQueue.shift()
-      if (next === undefined) throw new Error('用户未选择主机')
       return next
     },
   }
@@ -142,7 +134,7 @@ describe('fake bastion', () => {
     while (closers.length > 0) await closers.pop()?.()
   })
 
-  it('connects with real PTY, asks SMS then host, and exec whoami returns root', async () => {
+  it('connects with real PTY, asks SMS only, and exec whoami returns root', async () => {
     const bastion = await startFakeBastion('pty-sms')
     closers.push(bastion.close)
     const keyPath = writeClientKey()
@@ -154,7 +146,7 @@ describe('fake bastion', () => {
       user: 'me',
       keyPath,
     })
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = new SessionHub({
       store,
       ask,
@@ -166,11 +158,10 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const connected = await hub.connect('b1')
+    const connected = await hub.connect('b1', { target: '115.227.41.21' })
     expect(connected.ok).toBe(true)
     expect(connected.status).toBe('ready')
     expect(ask.smsCalls).toBe(1)
-    expect(ask.hostCalls).toBe(1)
 
     const result = await hub.exec({ alias: 'b1' }, 'whoami')
     expect(result.ok).toBe(true)
@@ -189,7 +180,7 @@ describe('fake bastion', () => {
       user: 'me',
       keyPath,
     })
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = new SessionHub({
       store,
       ask,
@@ -197,11 +188,10 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const connected = await hub.connect('b1')
+    const connected = await hub.connect('b1', { target: '115.227.41.21' })
     expect(connected.ok).toBe(true)
     expect(connected.status).toBe('ready')
     expect(ask.smsCalls).toBe(1)
-    expect(ask.hostCalls).toBe(1)
 
     const result = await hub.exec({ alias: 'b1' }, 'whoami')
     expect(result.ok).toBe(true)
@@ -275,9 +265,6 @@ describe('fake bastion', () => {
           )
         })
       },
-      async chooseHost() {
-        throw new Error('should not ask host')
-      },
     }
 
     const aborted = new SessionHub({ store, ask: hangingAsk, waitSliceMs: 20 })
@@ -320,9 +307,6 @@ describe('fake bastion', () => {
         await new Promise((resolve) => setTimeout(resolve, 16_000))
         return '123456'
       },
-      async chooseHost() {
-        return '1'
-      },
     }
     const hub = new SessionHub({
       store,
@@ -332,7 +316,7 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const connected = await hub.connect('b1')
+    const connected = await hub.connect('b1', { target: '115.227.41.21' })
     expect(connected.ok).toBe(true)
     expect(connected.status).toBe('ready')
     expect(connected.error ?? '').not.toMatch(/timed out|timeout/i)

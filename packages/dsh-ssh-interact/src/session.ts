@@ -18,7 +18,6 @@ export interface AskAgent {
 
 export interface AskUser {
   sms(detail: string, signal?: AbortSignal, agent?: AskAgent): Promise<string>
-  chooseHost(rows: HostMenuRow[], screen: string, signal?: AbortSignal, agent?: AskAgent): Promise<string>
 }
 
 export interface SessionIo {
@@ -72,6 +71,7 @@ const DEFAULT_SMS_TIMEOUT_MS = 180_000
 const DEFAULT_EXEC_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_OUTPUT = 2 * 1024 * 1024
 const DEFAULT_WAIT_SLICE_MS = 100
+const DEFAULT_MENU_SETTLE_MS = 500
 const RECENT_BYTES = 4 * 1024
 const RECENT_LINES = 30
 const MAX_SMS_ATTEMPTS = 3
@@ -90,6 +90,7 @@ export class SessionHub {
   private readonly handshakeTimeoutMs: number
   private readonly maxOutputBytes: number
   private readonly waitSliceMs: number
+  private readonly menuSettleMs: number
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly locks = new Set<string>()
   private nextId = 1
@@ -106,6 +107,7 @@ export class SessionHub {
     handshakeTimeoutMs?: number
     maxOutputBytes?: number
     waitSliceMs?: number
+    menuSettleMs?: number
   }) {
     this.store = opts.store
     this.ask = opts.ask
@@ -117,6 +119,7 @@ export class SessionHub {
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? HANDSHAKE_MS
     this.maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT
     this.waitSliceMs = opts.waitSliceMs ?? DEFAULT_WAIT_SLICE_MS
+    this.menuSettleMs = opts.menuSettleMs ?? DEFAULT_MENU_SETTLE_MS
     this.sweeper = setInterval(() => this.sweepIdle(), this.idleMs / 4)
     this.sweeper.unref?.()
   }
@@ -161,7 +164,7 @@ export class SessionHub {
     let session: SessionRecord | undefined
     try {
       const kiAsked = { value: false }
-      const target = options?.discover === true ? undefined : (options?.target ?? host.defaultTarget)
+      const target = options?.discover === true ? undefined : options?.target
       const loginHost = { ...host, user: loginUsername(host.user, target, host) }
       let io: SessionIo
       try {
@@ -405,39 +408,42 @@ export class SessionHub {
           nextTimeout = this.execTimeoutMs
           continue
         }
-        const rows = parseHostMenu(screen)
+        const raw = options?.target
+        const needle = raw && raw.trim() !== '' ? raw.trim() : undefined
+        const settled = await this.settleMenu(session, consumed, needle, options?.signal)
+        const menuScreen = settled.screen
+        const menuEnd = consumed + menuScreen.length
+        const rows = settled.rows
         if (rows.length > 0) {
           this.store.saveAssets(session.alias, rows.map((row) => {
             const asset = { name: row.name, index: row.index }
             return row.ip === undefined ? asset : { ...asset, ip: row.ip }
           }))
         }
-        if (rows.length === 0) {
-          session.handshakeConsumed = screen.length
-          session.lastError = 'host menu not parsed'
+        let menuError: string | undefined
+        if (rows.length === 0) menuError = 'host menu not parsed'
+        else if (needle === undefined) menuError = 'target is required'
+        else if (settled.hits.length === 0) menuError = `target not found: ${needle}`
+        else if (settled.hits.length > 1) menuError = `target is ambiguous: ${needle}`
+        if (menuError !== undefined) {
+          // Skip unreadable output, but retain parsed menus so a corrected target can retry this PTY.
+          session.handshakeConsumed = rows.length === 0 ? menuEnd : consumed
+          session.lastError = menuError
           return {
             ok: false,
             sessionId: session.sessionId,
             alias: session.alias,
             status: 'awaiting-host',
-            error: 'host menu not parsed',
-            screen,
+            error: menuError,
+            screen: menuScreen,
           }
         }
-        const raw = options?.target ?? host.defaultTarget
-        const needle = raw && raw.trim() !== '' ? raw.trim() : undefined
-        const hits = needle ? matchHostTarget(rows, needle) : []
-        let answer: string
-        if (hits.length === 1) {
-          answer = hits[0]!.index
-          session.target = hits[0]!.name
-        } else {
-          answer = await ask.chooseHost(rows, screen, options?.signal, options?.agent)
-          session.target = resolveChosenTarget(rows, answer)
-        }
-        consumed = screen.length
+        const hit = settled.hits[0]!
+        const answer = hit.index
+        session.target = hit.name
+        consumed = menuEnd
         session.handshakeConsumed = consumed
-        if (isGateShellMenu(screen) && /^\d+$/.test(answer)) {
+        if (isGateShellMenu(menuScreen) && /^\d+$/.test(answer)) {
           gateShellNeedsActivation = true
           const command = `:${Number.parseInt(answer, 10)}\r`
           for (const key of command) {
@@ -457,6 +463,37 @@ export class SessionHub {
       session.readOffset = screen.length
       return toConnectResult(session, true)
     }
+  }
+
+  private async settleMenu(
+    session: SessionRecord,
+    consumed: number,
+    target?: string,
+    signal?: AbortSignal,
+  ): Promise<{ screen: string; rows: HostMenuRow[]; hits: HostMenuRow[] }> {
+    const deadline = Date.now() + this.execTimeoutMs
+    let screen = session.io.readSince(consumed)
+    let rows = parseHostMenu(screen)
+    let hits = target === undefined ? [] : matchHostTarget(rows, target)
+    let lastLength = screen.length
+    let stableSince = Date.now()
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw abortError(signal)
+      if (hits.length === 1) return { screen, rows, hits }
+      const now = Date.now()
+      const next = session.io.readSince(consumed)
+      if (next.length !== lastLength) {
+        lastLength = next.length
+        stableSince = now
+        screen = next
+        rows = parseHostMenu(screen)
+        hits = target === undefined ? [] : matchHostTarget(rows, target)
+      } else if (next.trim() !== '' && now - stableSince >= this.menuSettleMs) {
+        return { screen, rows, hits }
+      }
+      await sleep(this.waitSliceMs, signal)
+    }
+    return { screen, rows, hits }
   }
 
   private async waitForPrompt(
@@ -605,18 +642,6 @@ function fail(alias: string, error: string, sessionId?: string): ConnectResult {
 
 function isGateShellMenu(screen: string): boolean {
   return /GateShell|Jump:\s*Use\s+":\{number\}/i.test(screen)
-}
-
-function resolveChosenTarget(rows: HostMenuRow[], answer: string): string {
-  const trimmed = answer.trim()
-  const byIndex = rows.find((row) => row.index === trimmed)
-  if (byIndex) return byIndex.name
-  const byName = rows.find((row) => row.name === trimmed)
-  if (byName) return byName.name
-  if (trimmed === '') return trimmed
-  const hits = matchHostTarget(rows, trimmed)
-  if (hits.length === 1) return hits[0]!.name
-  return trimmed
 }
 
 function recentWindow(text: string): string {

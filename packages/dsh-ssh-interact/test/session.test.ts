@@ -31,22 +31,14 @@ function scriptedIo(): SessionIo {
   }
 }
 
-function queuedAsk(sms: string[], host: string[] = ['1']): AskUser & { smsCalls: number; hostCalls: number } {
+function queuedAsk(sms: string[]): AskUser & { smsCalls: number } {
   const smsQueue = [...sms]
-  const hostQueue = [...host]
   const ask = {
     smsCalls: 0,
-    hostCalls: 0,
     async sms() {
       ask.smsCalls++
       const next = smsQueue.shift()
       if (next === undefined) throw new Error('用户未提供验证码')
-      return next
-    },
-    async chooseHost() {
-      ask.hostCalls++
-      const next = hostQueue.shift()
-      if (next === undefined) throw new Error('用户未选择主机')
       return next
     },
   }
@@ -59,6 +51,7 @@ function tempStore(): ConfigStore {
   writeFileSync(keyPath, 'k')
   const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
   store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+  store.setDefaultTarget('b1', 'test-enapi')
   return store
 }
 
@@ -77,33 +70,33 @@ describe('SessionHub', () => {
       store: tempStore(),
       ask,
       openIo: async () => scriptedIo(),
-      waitSliceMs: 50,
+      waitSliceMs: 5,
+      menuSettleMs: 20,
       ...extra,
     })
     hubs.push(hub)
     return hub
   }
 
-  it('connect without target asks SMS then host and ends ready', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+  it('connect without an Agent target ignores the sidebar default', async () => {
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
     const result = await hub.connect('b1')
-    expect(result.ok).toBe(true)
-    expect(result.status).toBe('ready')
-    expect(result.target).toBe('test-enapi')
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result.error).toBe('target is required')
     expect(ask.smsCalls).toBe(1)
-    expect(ask.hostCalls).toBe(1)
   })
 
   it('persists parsed menu assets on the bastion host', async () => {
     const store = tempStore()
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { store })
-    await hub.connect('b1')
+    await hub.connect('b1', { target: 'test-enapi' })
     expect(store.find('b1')?.assets?.map((asset) => asset.name)).toContain('test-enapi')
   })
 
-  it('logs in as user@ip when defaultTarget is a known asset', async () => {
+  it('logs in as user@ip when the Agent target is a known asset', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
     store.setDefaultTarget('b1', '10.20.32.1')
@@ -125,11 +118,10 @@ describe('SessionHub', () => {
         }
       },
     })
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: '10.20.32.1' })
     expect(seenUser).toBe('me@10.20.32.1')
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
-    expect(ask.hostCalls).toBe(0)
   })
 
   it('falls back to the bastion user when user@ip auth fails before MFA', async () => {
@@ -155,14 +147,13 @@ describe('SessionHub', () => {
       },
     })
 
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: '10.20.32.1' })
 
     expect(seenUsers).toEqual(['me@10.20.32.1', 'me'])
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
     expect(result.target).toBe('app-test32.1')
     expect(ask.smsCalls).toBe(1)
-    expect(ask.hostCalls).toBe(0)
   })
 
   it('paces a GateShell jump command and submits it with carriage return', async () => {
@@ -228,12 +219,84 @@ describe('SessionHub', () => {
     expect(result.status).toBe('ready')
   })
 
+  it('waits for a target row that arrives after the first menu rows', async () => {
+    const writes: string[] = []
+    const ask = queuedAsk([])
+    let enters = 0
+    let buffer = [
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  001: app-hk  172.31.188.0:22  ssh  root',
+      '  002: bigdata-qdrant  10.10.46.22:22  ssh  root',
+    ].join('\n')
+    setTimeout(() => {
+      buffer += '\n  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root'
+    }, 15)
+    const io: SessionIo = {
+      write(data) {
+        writes.push(data)
+        if (data !== '\r') return
+        enters++
+        if (enters === 1) {
+          buffer += '\n  024: launch-advisor-20250731-app-test32.1  10.20.32.1:22  ssh  root'
+        } else if (enters === 2) {
+          buffer += '\nroot@web:~# '
+        }
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const hub = makeHub(ask, {
+      openIo: async () => io,
+      handshakeTimeoutMs: 300,
+      execTimeoutMs: 500,
+      menuSettleMs: 40,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.connect('b1', { target: '10.20.32.1' })
+
+    expect(writes).toEqual([':', '2', '4', '\r', '\r'])
+    expect(result.ok).toBe(true)
+    expect(result.status).toBe('ready')
+    expect(result.target).toContain('app-test32.1')
+  })
+
+  it('keeps an unmatched target for the agent without selecting a row', async () => {
+    const writes: string[] = []
+    const ask = queuedAsk([])
+    let screen = '[1] app-hk  172.31.188.0\n[2] bigdata-qdrant  10.10.46.22'
+    const io: SessionIo = {
+      write(data) {
+        writes.push(data)
+        if (data === '2\n') screen += '\nroot@bigdata:~# '
+      },
+      readSince(offset) {
+        return screen.slice(offset)
+      },
+      close() {},
+    }
+    const hub = makeHub(ask, { openIo: async () => io, menuSettleMs: 20, waitSliceMs: 5 })
+
+    const result = await hub.connect('b1', { target: '10.99.99.99' })
+
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result.error).toBe('target not found: 10.99.99.99')
+    expect(writes).toEqual([])
+
+    const resumed = await hub.connect('b1', { target: '10.10.46.22' })
+    expect(resumed.ok).toBe(true)
+    expect(resumed.status).toBe('ready')
+    expect(resumed.target).toBe('bigdata-qdrant')
+    expect(writes).toEqual(['2\n'])
+  })
+
   it('discover login keeps the bastion user so the resource menu can be saved', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
     store.setDefaultTarget('b1', '10.20.32.1')
     let seenUser = ''
-    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+    const hub = makeHub(queuedAsk(['123456']), {
       store,
       openIo: async (host) => {
         seenUser = host.user
@@ -251,11 +314,11 @@ describe('SessionHub', () => {
       readSince() { return 'welcome to bastion' },
       close() {},
     }
-    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+    const hub = makeHub(queuedAsk(['123456']), {
       handshakeTimeoutMs: 80,
       openIo: async () => io,
     })
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: 'test-enapi' })
     expect(result.ok).toBe(false)
     expect(result.status).toBe('awaiting-host')
     expect(result.screen).toContain('welcome to bastion')
@@ -270,7 +333,6 @@ describe('SessionHub', () => {
     expect(result.status).toBe('ready')
     expect(result.target).toBe('test-enapi')
     expect(ask.smsCalls).toBe(1)
-    expect(ask.hostCalls).toBe(0)
   })
 
   it('SMS ask throw closes the session and empties the list', async () => {
@@ -278,30 +340,27 @@ describe('SessionHub', () => {
       async sms() {
         throw new Error('用户未提供验证码')
       },
-      async chooseHost() {
-        throw new Error('should not ask host')
-      },
     }
     const hub = makeHub(ask)
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: 'test-enapi' })
     expect(result.ok).toBe(false)
     expect(result.status).toBe('closed')
     expect(hub.list()).toEqual([])
   })
 
   it('wrong code twice then good code asks SMS three times and becomes ready', async () => {
-    const ask = queuedAsk(['000', '000', '123456'], ['1'])
+    const ask = queuedAsk(['000', '000', '123456'])
     const hub = makeHub(ask)
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: 'test-enapi' })
     expect(ask.smsCalls).toBe(3)
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
   })
 
   it('exec whoami after ready returns root', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const connected = await hub.connect('b1')
+    const connected = await hub.connect('b1', { target: 'test-enapi' })
     const result = await hub.exec({ alias: 'b1' }, 'whoami')
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
@@ -309,33 +368,32 @@ describe('SessionHub', () => {
   })
 
   it('second connect without reset reuses the ready session and does not ask again', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const first = await hub.connect('b1')
-    const second = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const second = await hub.connect('b1', { target: 'test-enapi' })
     expect(second.ok).toBe(true)
     expect(second.sessionId).toBe(first.sessionId)
     expect(ask.smsCalls).toBe(1)
-    expect(ask.hostCalls).toBe(1)
   })
 
   it('reset true asks SMS again', async () => {
-    const ask = queuedAsk(['123456', '123456'], ['1', '1'])
+    const ask = queuedAsk(['123456', '123456'])
     const hub = makeHub(ask)
-    await hub.connect('b1')
-    const reset = await hub.connect('b1', { reset: true })
+    await hub.connect('b1', { target: 'test-enapi' })
+    const reset = await hub.connect('b1', { target: 'test-enapi', reset: true })
     expect(reset.ok).toBe(true)
     expect(reset.status).toBe('ready')
     expect(ask.smsCalls).toBe(2)
   })
 
-  it('ambiguous target e matches both rows and asks host', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+  it('keeps an ambiguous target for the agent', async () => {
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
     const result = await hub.connect('b1', { target: 'e' })
-    expect(result.ok).toBe(true)
-    expect(result.status).toBe('ready')
-    expect(ask.hostCalls).toBe(1)
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result.error).toBe('target is ambiguous: e')
   })
 
   it('parallel connect on the same alias while first is in flight rejects', async () => {
@@ -352,14 +410,11 @@ describe('SessionHub', () => {
         smsStarted()
         return smsPending
       },
-      async chooseHost() {
-        return '1'
-      },
     }
     const hub = makeHub(ask)
-    const first = hub.connect('b1')
+    const first = hub.connect('b1', { target: 'test-enapi' })
     await started
-    const second = await hub.connect('b1')
+    const second = await hub.connect('b1', { target: 'test-enapi' })
     expect(second.ok).toBe(false)
     expect(second.error).toMatch(/busy/i)
     releaseSms('123456')
@@ -369,9 +424,9 @@ describe('SessionHub', () => {
   })
 
   it('close by alias empties the list', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    await hub.connect('b1')
+    await hub.connect('b1', { target: 'test-enapi' })
     expect(hub.list().length).toBe(1)
     const closed = hub.close({ alias: 'b1' })
     expect(closed.ok).toBe(true)
@@ -389,9 +444,9 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const ask = queuedAsk(['111', '222', '333', '444', '555'], ['1'])
+    const ask = queuedAsk(['111', '222', '333', '444', '555'])
     const hub = makeHub(ask, { openIo: async () => io })
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: 'test-enapi' })
     expect(ask.smsCalls).toBe(3)
     expect(result.ok).toBe(false)
     expect(result.status).toBe('closed')
@@ -399,9 +454,9 @@ describe('SessionHub', () => {
   })
 
   it('exec true completes on the next prompt without a second newline', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { execTimeoutMs: 200 })
-    await hub.connect('b1')
+    await hub.connect('b1', { target: 'test-enapi' })
     const result = await hub.exec({ alias: 'b1' }, 'true')
     expect(result.ok).toBe(true)
     expect(result.timedOut).toBe(false)
@@ -423,7 +478,7 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, {
       openIo: async () => io,
       now: () => now,
@@ -431,7 +486,7 @@ describe('SessionHub', () => {
       waitSliceMs: 10,
       execTimeoutMs: 400,
     })
-    await hub.connect('b1')
+    await hub.connect('b1', { target: 'test-enapi' })
     const pending = hub.exec({ alias: 'b1' }, 'sleep', 300)
     now += 1_000
     await new Promise((resolve) => setTimeout(resolve, 80))
@@ -442,9 +497,9 @@ describe('SessionHub', () => {
   })
 
   it('advances readOffset on exec timeout so later read does not replay', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { execTimeoutMs: 80 })
-    await hub.connect('b1')
+    await hub.connect('b1', { target: 'test-enapi' })
     const result = await hub.exec({ alias: 'b1' }, 'hang', 80)
     expect(result.ok).toBe(false)
     expect(result.timedOut).toBe(true)
@@ -457,13 +512,13 @@ describe('SessionHub', () => {
   it('forwards connect abort signal to openIo', async () => {
     const seen: Array<AbortSignal | undefined> = []
     const ac = new AbortController()
-    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+    const hub = makeHub(queuedAsk(['123456']), {
       openIo: async (_host, options) => {
         seen.push(options?.signal)
         return scriptedIo()
       },
     })
-    const result = await hub.connect('b1', { signal: ac.signal })
+    const result = await hub.connect('b1', { target: 'test-enapi', signal: ac.signal })
     expect(result.ok).toBe(true)
     expect(seen).toEqual([ac.signal])
   })
@@ -471,13 +526,13 @@ describe('SessionHub', () => {
   it('forwards connect agent to openIo', async () => {
     const seen: Array<{ id: string } | undefined> = []
     const agent = { id: 'session-owned' }
-    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+    const hub = makeHub(queuedAsk(['123456']), {
       openIo: async (_host, options) => {
         seen.push(options?.agent)
         return scriptedIo()
       },
     })
-    const result = await hub.connect('b1', { agent })
+    const result = await hub.connect('b1', { target: 'test-enapi', agent })
     expect(result.ok).toBe(true)
     expect(seen).toEqual([agent])
   })
@@ -487,13 +542,13 @@ describe('SessionHub', () => {
     const keyPath = join(dir, 'id')
     writeFileSync(keyPath, 'k')
     const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
-    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
-    const ask = queuedAsk(['123456'], ['1'])
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath, defaultTarget: 'test-enapi' })
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { store })
-    const first = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
     expect(first.ok).toBe(true)
     unlinkSync(keyPath)
-    const reset = await hub.connect('b1', { reset: true })
+    const reset = await hub.connect('b1', { target: 'test-enapi', reset: true })
     expect(reset.ok).toBe(false)
     expect(reset.error).toMatch(/private key not found/)
     expect(hub.list()).toHaveLength(1)
@@ -518,14 +573,14 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, {
       openIo: async () => {
         opens++
         return io
       },
     })
-    const first = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
     expect(first.ok).toBe(false)
     expect(first.status).toBe('awaiting-host')
     expect(first.sessionId).toBeTruthy()
@@ -557,19 +612,19 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, {
       openIo: async () => {
         opens++
         return io
       },
     })
-    const first = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
     expect(opens).toBe(1)
 
     buffer += '\nme@web:~$ '
-    const second = await hub.connect('b1')
+    const second = await hub.connect('b1', { target: 'test-enapi' })
     expect(second.ok).toBe(true)
     expect(second.sessionId).toBe(first.sessionId)
     expect(second.status).toBe('ready')
@@ -587,9 +642,9 @@ describe('SessionHub', () => {
         closer = handler
       },
     } as SessionIo
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { openIo: async () => io })
-    const connected = await hub.connect('b1')
+    const connected = await hub.connect('b1', { target: 'test-enapi' })
     expect(connected.ok).toBe(true)
     closer?.()
 
@@ -623,22 +678,22 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, {
       openIo: async () => io,
       waitSliceMs: 10,
       handshakeTimeoutMs: 30,
       execTimeoutMs: 300,
     })
-    const result = await hub.connect('b1')
+    const result = await hub.connect('b1', { target: 'test-enapi' })
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
   })
 
   it('exec abort signal stops the poll loop and releases the alias lock', async () => {
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { execTimeoutMs: 5_000, waitSliceMs: 10 })
-    await hub.connect('b1')
+    await hub.connect('b1', { target: 'test-enapi' })
     const ac = new AbortController()
     const started = Date.now()
     const pending = hub.exec({ alias: 'b1' }, 'hang', 30_000, ac.signal)
@@ -666,14 +721,14 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const ask = queuedAsk(['123456'], ['1'])
+    const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, {
       openIo: async () => io,
       now: () => now,
       idleMs: 40,
       waitSliceMs: 10,
     })
-    const first = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
     expect(hub.list()).toHaveLength(1)
     now += 1_000
@@ -694,12 +749,12 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+    const hub = makeHub(queuedAsk(['123456']), {
       openIo: async () => io,
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
     })
-    const first = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
 
     const ac = new AbortController()
@@ -727,12 +782,12 @@ describe('SessionHub', () => {
       },
       close() {},
     }
-    const hub = makeHub(queuedAsk(['123456'], ['1']), {
+    const hub = makeHub(queuedAsk(['123456']), {
       openIo: async () => io,
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
     })
-    const first = await hub.connect('b1')
+    const first = await hub.connect('b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
 
     const ac = new AbortController()

@@ -88,7 +88,7 @@ export interface LiveSnapshot {
   sessionId?: string
   target?: string
   error?: string
-  prompt?: { kind: 'sms' | 'host'; detail: string; rows?: Array<{ index: string; name: string; ip?: string }> }
+  prompt?: { kind: 'sms'; detail: string }
 }
 
 const LIVE = '/plugins/dsh-ssh-interact/live'

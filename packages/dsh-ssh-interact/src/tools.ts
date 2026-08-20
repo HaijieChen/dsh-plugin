@@ -96,7 +96,7 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
       keyPath: { type: 'string', description: 'Optional private key path. Omit to use ssh-agent / default identities like the terminal ssh command.' },
       port: { type: 'integer', description: 'SSH port (default 60022).' },
       passphrase: { type: 'string', description: 'Passphrase for an encrypted private key. Never rendered.' },
-      defaultTarget: { type: 'string', description: 'Default menu target (hostname or IP) when connect omits target.' },
+      defaultTarget: { type: 'string', description: 'Informational sidebar hint; sshx_connect still requires an Agent-selected target.' },
     },
     output: {
       schema: {
@@ -132,11 +132,11 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
 
   const connect = defineTool({
     name: 'sshx_connect',
-    description: 'Connect alias through SMS. If defaultTarget or target is a known IP, login as user@IP and skip the host menu. Reuses a ready session unless reset is true. The only tool that prompts the user.',
+    description: 'Connect through SMS to an Agent-selected target. Resolve deployment hosts from the project pipeline or host group and pass target; missing or unmatched targets return awaiting-host to the Agent. Only SMS prompts the user. Reuses a ready session unless reset is true.',
     timeoutMs: 360000,
     parameters: {
       alias: { type: 'string', required: true, description: 'Bastion alias from sshx_add / sshx_list.' },
-      target: { type: 'string', description: 'Host name or IP to auto-select from the menu.' },
+      target: { type: 'string', description: 'Agent-selected host name or IP; resolve deployment targets before connecting.' },
       reset: { type: 'boolean', description: 'Close any ready session and run the two-stage handshake again.' },
       discover: { type: 'boolean', description: 'Ignore user@IP and open the bastion menu so all resource hosts can be saved.' },
     },

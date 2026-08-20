@@ -10,6 +10,7 @@ Alibaba GateShell streams its resource menu incrementally. `SessionHub` currentl
 - The Agent owns resource-machine discovery and selection.
 - For deployment and environment inspection, the Agent first queries the project's Yunxiao pipeline or deployment host group, then passes an explicit `target` to `sshx_connect`.
 - The plugin never asks the user to select a machine.
+- Sidebar `defaultTarget` is informational; it never substitutes for an Agent-supplied target.
 - A missing or unmatched target must fail safely without connecting to an arbitrary resource.
 
 ## Connection Behavior

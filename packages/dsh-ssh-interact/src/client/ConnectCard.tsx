@@ -31,13 +31,11 @@ export function ConnectCard(props: ConnectCardProps) {
 
   const label = live.prompt?.kind === 'sms'
     ? '等待短信验证码…'
-    : live.prompt?.kind === 'host'
-      ? '等待选择资源机…'
-      : live.status === 'ready'
-        ? `已连接${live.target !== undefined ? ` ${live.target}` : ''}`
-        : settled
-          ? '连接已结束'
-          : '正在连接…'
+    : live.status === 'ready'
+      ? `已连接${live.target !== undefined ? ` ${live.target}` : ''}`
+      : settled
+        ? '连接已结束'
+        : '正在连接…'
 
   return (
     <div className="sx_card">

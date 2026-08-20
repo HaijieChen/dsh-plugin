@@ -1,10 +1,8 @@
-import type { HostMenuRow } from './prompt.ts'
 import type { AskUser } from './session.ts'
 
 export interface PendingPrompt {
-  kind: 'sms' | 'host'
+  kind: 'sms'
   detail: string
-  rows?: HostMenuRow[]
 }
 
 interface PendingWait {
@@ -25,10 +23,6 @@ export class PromptBridge implements AskUser {
     return this.wait({ kind: 'sms', detail }, signal)
   }
 
-  chooseHost(rows: HostMenuRow[], screen: string, signal?: AbortSignal): Promise<string> {
-    return this.wait({ kind: 'host', detail: screen, rows }, signal)
-  }
-
   answer(value: string): boolean {
     const waiter = this.waiter
     if (waiter === undefined) return false
@@ -47,11 +41,8 @@ export class PromptBridge implements AskUser {
     return new Promise<string>((resolve, reject) => {
       const waiter: PendingWait = { resolve, reject, signal }
       const onAbort = () => { this.reject(waiter, 'aborted') }
-      const timeoutMessage = prompt.kind === 'sms'
-        ? 'SMS input timed out'
-        : 'host selection timed out'
       waiter.onAbort = onAbort
-      waiter.timer = setTimeout(() => { this.reject(waiter, timeoutMessage) }, this.timeoutMs)
+      waiter.timer = setTimeout(() => { this.reject(waiter, 'SMS input timed out') }, this.timeoutMs)
       this.waiter = waiter
       signal?.addEventListener('abort', onAbort, { once: true })
       if (signal?.aborted) onAbort()

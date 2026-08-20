@@ -12,12 +12,12 @@ It lives next to [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/ma
 | --- | --- |
 | `sshx_list` | List configured bastion entries (no key material) |
 | `sshx_add` | Add or update a bastion (`alias`, `host`, `user`, `keyPath`; optional `port`, `passphrase`, `defaultTarget`) |
-| `sshx_connect` | Two-stage handshake: SMS in the chat, then auto-pick or ask for a menu row. The only tool that prompts the user |
+| `sshx_connect` | Two-stage handshake: SMS in the owning conversation, then select the Agent-provided `target`. The only tool that prompts the user |
 | `sshx_exec` | Write one command on a `ready` PTY and read until the next shell prompt |
 | `sshx_send` / `sshx_read` | Raw write / incremental read on the same PTY |
 | `sshx_sessions` / `sshx_close` | List or close live sessions |
 
-Connect reuses a `ready` session for the same alias unless `reset: true`. Idle sessions drop after 30 minutes. There is **no auto-reconnect** (that would send another SMS).
+Within one conversation, connect reuses a `ready` session for the same alias unless `reset: true`. MFA, locks, and PTYs are isolated across conversations. Idle sessions drop after 30 minutes. There is **no auto-reconnect** (that would send another SMS).
 
 ## Security
 
@@ -44,9 +44,10 @@ Plugin config: `enabled` (master switch, default true) and `announceToAgent` (in
 
 Use key `~/.ssh/aliyun_bastionhost_ed25519` (already on this machine). Add the bastion in the **堡垒机** sidebar (or `sshx_add`) — this plugin does not inherit the `dsh-ssh` host table.
 
-1. Connect **without** `target`: SMS popup → host menu → pick one → `sshx_exec` `whoami`.
+1. Connect **without** `target`: SMS popup → return the host menu to the Agent without selecting an arbitrary row.
 2. Connect with `target=115.227.41.21`: SMS popup → auto-select → `sshx_exec`.
-3. Cancel the SMS popup: the session disappears; nothing leftover.
+3. Connect the same alias in two conversations: each conversation gets its own MFA and PTY without cross-owner busy state.
+4. Cancel the SMS popup: only the owning conversation's session disappears.
 
 ## Limits
 

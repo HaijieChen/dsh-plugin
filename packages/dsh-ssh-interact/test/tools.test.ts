@@ -39,7 +39,14 @@ function queuedAsk(sms: string[]): AskUser {
   }
 }
 
-function runCtx(): ToolRunContext {
+function runCtx(ownerId = 'owner-a', signal = new AbortController().signal): ToolRunContext {
+  return {
+    signal,
+    agent: { id: ownerId },
+  } as unknown as ToolRunContext
+}
+
+function ownerlessCtx(): ToolRunContext {
   return { signal: new AbortController().signal } as ToolRunContext
 }
 
@@ -54,14 +61,14 @@ describe('createTools', () => {
     while (hubs.length > 0) hubs.pop()?.dispose()
   })
 
-  function setup() {
+  function setup(smsCodes = ['123456']) {
     const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-'))
     const keyPath = join(dir, 'id')
     writeFileSync(keyPath, 'k')
     const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
     const hub = new SessionHub({
       store,
-      ask: queuedAsk(['123456']),
+      ask: queuedAsk(smsCodes),
       openIo: async () => scriptedIo(),
       waitSliceMs: 50,
     })
@@ -165,6 +172,56 @@ describe('createTools', () => {
     expect(result.sessions.some((session) => session.status === 'ready')).toBe(true)
   })
 
+  it('isolates sessions and session ids by tool owner', async () => {
+    const { byName, keyPath } = setup(['123456', '123456'])
+    await byName.sshx_add!.execute(
+      { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
+      runCtx(),
+    )
+    const first = (await byName.sshx_connect!.execute(
+      { alias: 'b1', target: '115.227.41.21' },
+      runCtx('owner-a'),
+    )) as { sessionId?: string }
+    const second = (await byName.sshx_connect!.execute(
+      { alias: 'b1', target: '115.227.41.21' },
+      runCtx('owner-b'),
+    )) as { sessionId?: string }
+
+    expect(first.sessionId).toBeDefined()
+    expect(second.sessionId).toBeDefined()
+    expect(second.sessionId).not.toBe(first.sessionId)
+    const ownerASessions = (await byName.sshx_sessions!.execute({}, runCtx('owner-a'))) as {
+      sessions: Array<{ sessionId: string }>
+    }
+    const ownerBSessions = (await byName.sshx_sessions!.execute({}, runCtx('owner-b'))) as {
+      sessions: Array<{ sessionId: string }>
+    }
+    expect(ownerASessions.sessions.map((row) => row.sessionId)).toEqual([first.sessionId])
+    expect(ownerBSessions.sessions.map((row) => row.sessionId)).toEqual([second.sessionId])
+
+    const crossExec = (await byName.sshx_exec!.execute(
+      { sessionId: first.sessionId, command: 'whoami' },
+      runCtx('owner-b'),
+    )) as { ok: boolean; error?: string }
+    expect(crossExec.ok).toBe(false)
+    expect(crossExec.error).toMatch(/session not found/)
+    const crossClose = (await byName.sshx_close!.execute(
+      { sessionId: first.sessionId },
+      runCtx('owner-b'),
+    )) as { closed: number }
+    expect(crossClose.closed).toBe(0)
+  })
+
+  it('fails closed when a runtime tool has no Agent owner', async () => {
+    const { byName } = setup()
+    const connect = await byName.sshx_connect!.execute({ alias: 'b1' }, ownerlessCtx()) as { error?: string }
+    const sessions = await byName.sshx_sessions!.execute({}, ownerlessCtx()) as { error?: string }
+    const close = await byName.sshx_close!.execute({}, ownerlessCtx()) as { error?: string }
+    expect(connect.error).toMatch(/agent-owned session required/)
+    expect(sessions.error).toMatch(/agent-owned session required/)
+    expect(close.error).toMatch(/agent-owned session required/)
+  })
+
   it('sshx_close then sshx_exec returns error mentioning reconnect / connect', async () => {
     const { byName, keyPath } = setup()
     await byName.sshx_add!.execute(
@@ -266,7 +323,7 @@ describe('createTools', () => {
     const started = Date.now()
     const pending = byName.sshx_exec!.execute(
       { alias: 'b1', command: 'hang', timeoutMs: 30_000 },
-      { signal: ac.signal } as ToolRunContext,
+      runCtx('owner-a', ac.signal),
     )
     await new Promise((resolve) => setTimeout(resolve, 30))
     ac.abort()
@@ -315,7 +372,7 @@ describe('createTools', () => {
     const started = Date.now()
     const pending = byName.sshx_send!.execute(
       { alias: 'b1', data: '1\n' },
-      { signal: ac.signal } as ToolRunContext,
+      runCtx('owner-a', ac.signal),
     )
     await new Promise((resolve) => setTimeout(resolve, 30))
     ac.abort()
@@ -358,7 +415,7 @@ describe('createTools', () => {
     const started = Date.now()
     const pending = byName.sshx_read!.execute(
       { alias: 'b1' },
-      { signal: ac.signal } as ToolRunContext,
+      runCtx('owner-a', ac.signal),
     )
     await new Promise((resolve) => setTimeout(resolve, 30))
     ac.abort()

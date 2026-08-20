@@ -12,8 +12,10 @@ import { expandHome, type ConfigStore } from './store.ts'
 import { loginUsername } from './target.ts'
 import type { InteractHost, SessionStatus } from './types.ts'
 
+export type OwnerId = string
+
 export interface AskAgent {
-  id: string
+  id: OwnerId
 }
 
 export interface AskUser {
@@ -55,6 +57,7 @@ export interface ExecResult {
 
 interface SessionRecord {
   sessionId: string
+  ownerId: OwnerId
   alias: string
   status: SessionStatus
   target?: string
@@ -125,41 +128,43 @@ export class SessionHub {
   }
 
   async connect(
+    ownerId: OwnerId,
     alias: string,
     options?: { target?: string; reset?: boolean; discover?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<ConnectResult> {
     const host = this.store.find(alias)
     if (!host) return fail(alias, 'alias not found — use sshx_add')
+    const lockKey = this.lockKey(ownerId, alias)
 
     if (!options?.reset) {
-      const existing = this.findLive(alias)
+      const existing = this.findLive(ownerId, alias)
       if (existing?.status === 'ready') return toConnectResult(existing, true)
     }
 
-    if (this.locks.has(alias)) return fail(alias, 'alias is busy')
+    if (this.locks.has(lockKey)) return fail(alias, 'alias is busy')
 
     if (host.keyPath !== undefined && host.keyPath !== '') {
       const keyPath = expandHome(host.keyPath)
       if (!existsSync(keyPath)) return fail(alias, `private key not found: ${keyPath}`)
     }
 
-    if (options?.reset) this.close({ alias })
+    if (options?.reset) this.close(ownerId, { alias })
 
     if (!options?.reset) {
-      const existing = this.findLive(alias)
+      const existing = this.findLive(ownerId, alias)
       if (existing) {
-        this.locks.add(alias)
+        this.locks.add(lockKey)
         try {
           return await this.handshake(existing, host, options)
         } catch (err) {
           return this.failLive(existing, errorMessage(err))
         } finally {
-          this.locks.delete(alias)
+          this.locks.delete(lockKey)
         }
       }
     }
 
-    this.locks.add(alias)
+    this.locks.add(lockKey)
     const sessionId = `s${this.nextId++}`
     let session: SessionRecord | undefined
     try {
@@ -178,6 +183,7 @@ export class SessionHub {
       }
       session = {
         sessionId,
+        ownerId,
         alias,
         status: 'connecting',
         io,
@@ -203,17 +209,18 @@ export class SessionHub {
       if (session) this.drop(session, message)
       return fail(alias, message, sessionId)
     } finally {
-      this.locks.delete(alias)
+      this.locks.delete(lockKey)
     }
   }
 
   async exec(
+    ownerId: OwnerId,
     ref: { alias?: string; sessionId?: string },
     command: string,
     timeoutMs?: number,
     signal?: AbortSignal,
   ): Promise<ExecResult> {
-    const session = this.resolveOne(ref)
+    const session = this.resolveOne(ownerId, ref)
     if (!session) {
       return { ok: false, timedOut: false, stdout: '', error: reconnectHint('session not found') }
     }
@@ -223,11 +230,12 @@ export class SessionHub {
     if (session.status !== 'ready') {
       return { ok: false, timedOut: false, stdout: '', error: `session is ${session.status}` }
     }
-    if (this.locks.has(session.alias)) {
+    const lockKey = this.lockKey(ownerId, session.alias)
+    if (this.locks.has(lockKey)) {
       return { ok: false, timedOut: false, stdout: '', error: 'alias is busy' }
     }
 
-    this.locks.add(session.alias)
+    this.locks.add(lockKey)
     session.lastUsed = this.now()
     const offset = session.io.readSince(0).length
     try {
@@ -253,16 +261,17 @@ export class SessionHub {
       session.readOffset = offset + stdout.length
       return { ok: false, timedOut: false, stdout, error: errorMessage(err) }
     } finally {
-      this.locks.delete(session.alias)
+      this.locks.delete(lockKey)
     }
   }
 
   async send(
+    ownerId: OwnerId,
     ref: { alias?: string; sessionId?: string },
     data: string,
     signal?: AbortSignal,
   ): Promise<{ ok: boolean; error?: string }> {
-    const session = this.resolveOne(ref)
+    const session = this.resolveOne(ownerId, ref)
     if (!session) return { ok: false, error: reconnectHint('session not found') }
     if (session.status === 'closed') return { ok: false, error: reconnectHint('session is closed') }
     session.io.write(data)
@@ -276,10 +285,11 @@ export class SessionHub {
   }
 
   async read(
+    ownerId: OwnerId,
     ref: { alias?: string; sessionId?: string },
     signal?: AbortSignal,
   ): Promise<{ ok: boolean; stdout: string; error?: string }> {
-    const session = this.resolveOne(ref)
+    const session = this.resolveOne(ownerId, ref)
     if (!session) return { ok: false, stdout: '', error: reconnectHint('session not found') }
     if (session.status === 'closed') return { ok: false, stdout: '', error: reconnectHint('session is closed') }
     const stdout = this.cap(session.io.readSince(session.readOffset))
@@ -293,10 +303,10 @@ export class SessionHub {
     }
   }
 
-  list(): Array<LiveSession & { target?: string }> {
+  list(ownerId: OwnerId): Array<LiveSession & { target?: string }> {
     const rows: Array<LiveSession & { target?: string }> = []
     for (const session of this.sessions.values()) {
-      if (session.status === 'closed') continue
+      if (session.ownerId !== ownerId || session.status === 'closed') continue
       const row: LiveSession = {
         sessionId: session.sessionId,
         alias: session.alias,
@@ -309,8 +319,8 @@ export class SessionHub {
     return rows
   }
 
-  close(ref: { alias?: string; sessionId?: string }): { ok: boolean; closed: number } {
-    const targets = this.resolveMany(ref)
+  close(ownerId: OwnerId, ref: { alias?: string; sessionId?: string }): { ok: boolean; closed: number } {
+    const targets = this.resolveMany(ownerId, ref)
     for (const session of targets) this.drop(session)
     return { ok: true, closed: targets.length }
   }
@@ -564,7 +574,7 @@ export class SessionHub {
   private sweepIdle(): void {
     const now = this.now()
     for (const session of [...this.sessions.values()]) {
-      if (this.locks.has(session.alias)) continue
+      if (this.locks.has(this.lockKey(session.ownerId, session.alias))) continue
       if (session.status === 'closed') continue
       if (now - session.lastUsed > this.idleMs) {
         this.drop(session, 'idle timeout')
@@ -572,30 +582,41 @@ export class SessionHub {
     }
   }
 
-  private findLive(alias: string): SessionRecord | undefined {
+  private findLive(ownerId: OwnerId, alias: string): SessionRecord | undefined {
     for (const session of this.sessions.values()) {
-      if (session.alias === alias && session.status !== 'closed') return session
+      if (session.ownerId === ownerId && session.alias === alias && session.status !== 'closed') return session
     }
   }
 
-  private resolveOne(ref: { alias?: string; sessionId?: string }): SessionRecord | undefined {
-    if (ref.sessionId !== undefined) return this.sessions.get(ref.sessionId)
+  private resolveOne(ownerId: OwnerId, ref: { alias?: string; sessionId?: string }): SessionRecord | undefined {
+    if (ref.sessionId !== undefined) {
+      const session = this.sessions.get(ref.sessionId)
+      return session?.ownerId === ownerId ? session : undefined
+    }
     if (ref.alias === undefined) return undefined
-    const matches = [...this.sessions.values()].filter((session) => session.alias === ref.alias)
+    const matches = [...this.sessions.values()].filter(
+      (session) => session.ownerId === ownerId && session.alias === ref.alias,
+    )
     const ready = matches.filter((session) => session.status === 'ready')
     if (ready.length === 1) return ready[0]
     if (matches.length === 1) return matches[0]
   }
 
-  private resolveMany(ref: { alias?: string; sessionId?: string }): SessionRecord[] {
+  private resolveMany(ownerId: OwnerId, ref: { alias?: string; sessionId?: string }): SessionRecord[] {
     if (ref.sessionId !== undefined) {
       const session = this.sessions.get(ref.sessionId)
-      return session ? [session] : []
+      return session?.ownerId === ownerId ? [session] : []
     }
     if (ref.alias !== undefined) {
-      return [...this.sessions.values()].filter((session) => session.alias === ref.alias)
+      return [...this.sessions.values()].filter(
+        (session) => session.ownerId === ownerId && session.alias === ref.alias,
+      )
     }
-    return []
+    return [...this.sessions.values()].filter((session) => session.ownerId === ownerId)
+  }
+
+  private lockKey(ownerId: OwnerId, alias: string): string {
+    return `${ownerId}\u0000${alias}`
   }
 
   private drop(session: SessionRecord, error?: string): void {

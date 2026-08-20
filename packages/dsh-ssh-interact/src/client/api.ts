@@ -93,26 +93,22 @@ export interface LiveSnapshot {
 
 const LIVE = '/plugins/dsh-ssh-interact/live'
 
-export async function liveStatus(): Promise<LiveSnapshot> {
-  return readJson<LiveSnapshot>(await fetch(LIVE))
+function livePath(ownerId: string, action = ''): string {
+  return `${LIVE}${action}?owner=${encodeURIComponent(ownerId)}`
 }
 
-export async function liveConnect(alias: string, target?: string, discover = false): Promise<LiveSnapshot> {
-  return readJson<LiveSnapshot>(await fetch(`${LIVE}/connect`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ alias, target, discover }),
-  }))
+export async function liveStatus(ownerId: string): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(livePath(ownerId)))
 }
 
-export async function liveAnswer(value: string): Promise<LiveSnapshot> {
-  return readJson<LiveSnapshot>(await fetch(`${LIVE}/answer`, {
+export async function liveAnswer(ownerId: string, value: string): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(livePath(ownerId, '/answer'), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ value }),
   }))
 }
 
-export async function liveClose(): Promise<LiveSnapshot> {
-  return readJson<LiveSnapshot>(await fetch(`${LIVE}/close`, { method: 'POST' }))
+export async function liveClose(ownerId: string): Promise<LiveSnapshot> {
+  return readJson<LiveSnapshot>(await fetch(livePath(ownerId, '/close'), { method: 'POST' }))
 }

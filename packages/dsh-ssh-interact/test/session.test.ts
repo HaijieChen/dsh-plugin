@@ -6,13 +6,15 @@ import { ConfigStore } from '../src/store.ts'
 import type { AskUser, SessionIo } from '../src/session.ts'
 import { SessionHub } from '../src/session.ts'
 
+const OWNER = 'owner-a'
+
 function scriptedIo(): SessionIo {
   let buffer = '请输入短信验证码:'
   return {
     write(data: string) {
       if (data === '123456\n') {
         buffer += '\n[1] test-enapi  115.227.41.21\n[2] other  10.0.0.2\n请选择主机:'
-      } else if (data === '1\n' || data === 'test-enapi\n') {
+      } else if (data === '1\n' || data === '2\n' || data === 'test-enapi\n' || data === 'other\n') {
         buffer += '\nme@web:~$ '
       } else if (data === 'whoami\n') {
         buffer += '\nroot\nme@web:~$ '
@@ -81,18 +83,76 @@ describe('SessionHub', () => {
   it('connect without an Agent target ignores the sidebar default', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const result = await hub.connect('b1')
+    const result = await hub.connect(OWNER, 'b1')
     expect(result.ok).toBe(false)
     expect(result.status).toBe('awaiting-host')
     expect(result.error).toBe('target is required')
     expect(ask.smsCalls).toBe(1)
   })
 
+  it('isolates ready sessions and session ids by owner', async () => {
+    const ask = queuedAsk(['123456', '123456'])
+    const hub = makeHub(ask)
+
+    const [first, second] = await Promise.all([
+      hub.connect('owner-a', 'b1', { target: 'test-enapi' }),
+      hub.connect('owner-b', 'b1', { target: 'other' }),
+    ])
+
+    expect(first.ok).toBe(true)
+    expect(second.ok).toBe(true)
+    expect(first.sessionId).not.toBe(second.sessionId)
+    expect((await hub.connect('owner-a', 'b1')).sessionId).toBe(first.sessionId)
+    const crossExec = await hub.exec('owner-b', { sessionId: first.sessionId }, 'whoami')
+    expect(crossExec.ok).toBe(false)
+    expect(crossExec.error).toMatch(/session not found/)
+    const crossSend = await hub.send('owner-b', { sessionId: first.sessionId }, 'x')
+    const crossRead = await hub.read('owner-b', { sessionId: first.sessionId })
+    expect(crossSend.error).toMatch(/session not found/)
+    expect(crossRead.error).toMatch(/session not found/)
+    expect(hub.close('owner-b', { sessionId: first.sessionId }).closed).toBe(0)
+    expect(hub.list('owner-b')).not.toContainEqual(expect.objectContaining({ sessionId: first.sessionId }))
+    expect(hub.list('owner-a')).toContainEqual(expect.objectContaining({ sessionId: first.sessionId }))
+    expect(hub.close('owner-a', {}).closed).toBe(1)
+    expect(hub.list('owner-a')).toEqual([])
+    expect(hub.list('owner-b')).toContainEqual(expect.objectContaining({ sessionId: second.sessionId }))
+  })
+
+  it('locks one alias per owner instead of globally', async () => {
+    let releaseOwnerA!: (code: string) => void
+    let markOwnerAStarted!: () => void
+    const ownerAStarted = new Promise<void>((resolve) => { markOwnerAStarted = resolve })
+    const ownerAPending = new Promise<string>((resolve) => { releaseOwnerA = resolve })
+    const hub = makeHub(queuedAsk([]))
+    const first = hub.connect('owner-a', 'b1', {
+      target: 'test-enapi',
+      ask: {
+        async sms() {
+          markOwnerAStarted()
+          return ownerAPending
+        },
+      },
+    })
+    await ownerAStarted
+
+    const otherOwner = await hub.connect('owner-b', 'b1', {
+      target: 'other',
+      ask: queuedAsk(['123456']),
+    })
+    const sameOwner = await hub.connect('owner-a', 'b1', { target: 'test-enapi' })
+
+    expect(otherOwner.ok).toBe(true)
+    expect(sameOwner.ok).toBe(false)
+    expect(sameOwner.error).toMatch(/busy/i)
+    releaseOwnerA('123456')
+    expect((await first).ok).toBe(true)
+  })
+
   it('persists parsed menu assets on the bastion host', async () => {
     const store = tempStore()
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { store })
-    await hub.connect('b1', { target: 'test-enapi' })
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(store.find('b1')?.assets?.map((asset) => asset.name)).toContain('test-enapi')
   })
 
@@ -118,7 +178,7 @@ describe('SessionHub', () => {
         }
       },
     })
-    const result = await hub.connect('b1', { target: '10.20.32.1' })
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
     expect(seenUser).toBe('me@10.20.32.1')
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
@@ -147,7 +207,7 @@ describe('SessionHub', () => {
       },
     })
 
-    const result = await hub.connect('b1', { target: '10.20.32.1' })
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
 
     expect(seenUsers).toEqual(['me@10.20.32.1', 'me'])
     expect(result.ok).toBe(true)
@@ -176,7 +236,7 @@ describe('SessionHub', () => {
       waitSliceMs: 5,
     })
 
-    const result = await hub.connect('b1', { target: '10.20.32.1' })
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
 
     expect(writes).toEqual([':', '2', '4', '\r'])
     expect(result.ok).toBe(true)
@@ -212,7 +272,7 @@ describe('SessionHub', () => {
       waitSliceMs: 5,
     })
 
-    const result = await hub.connect('b1', { target: '10.20.32.1' })
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
 
     expect(writes).toEqual([':', '2', '4', '\r', '\r'])
     expect(result.ok).toBe(true)
@@ -253,7 +313,7 @@ describe('SessionHub', () => {
       waitSliceMs: 5,
     })
 
-    const result = await hub.connect('b1', { target: '10.20.32.1' })
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
 
     expect(writes).toEqual([':', '2', '4', '\r', '\r'])
     expect(result.ok).toBe(true)
@@ -277,14 +337,14 @@ describe('SessionHub', () => {
     }
     const hub = makeHub(ask, { openIo: async () => io, menuSettleMs: 20, waitSliceMs: 5 })
 
-    const result = await hub.connect('b1', { target: '10.99.99.99' })
+    const result = await hub.connect(OWNER, 'b1', { target: '10.99.99.99' })
 
     expect(result.ok).toBe(false)
     expect(result.status).toBe('awaiting-host')
     expect(result.error).toBe('target not found: 10.99.99.99')
     expect(writes).toEqual([])
 
-    const resumed = await hub.connect('b1', { target: '10.10.46.22' })
+    const resumed = await hub.connect(OWNER, 'b1', { target: '10.10.46.22' })
     expect(resumed.ok).toBe(true)
     expect(resumed.status).toBe('ready')
     expect(resumed.target).toBe('bigdata-qdrant')
@@ -303,7 +363,7 @@ describe('SessionHub', () => {
         return scriptedIo()
       },
     })
-    await hub.connect('b1', { discover: true })
+    await hub.connect(OWNER, 'b1', { discover: true })
     expect(seenUser).toBe('me')
     expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['app-test32.1', 'test-enapi', 'other'])
   })
@@ -318,17 +378,17 @@ describe('SessionHub', () => {
       handshakeTimeoutMs: 80,
       openIo: async () => io,
     })
-    const result = await hub.connect('b1', { target: 'test-enapi' })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(result.ok).toBe(false)
     expect(result.status).toBe('awaiting-host')
     expect(result.screen).toContain('welcome to bastion')
-    expect(hub.list()).toHaveLength(1)
+    expect(hub.list(OWNER)).toHaveLength(1)
   })
 
   it('connect with unique IP target asks SMS only and auto-selects', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const result = await hub.connect('b1', { target: '115.227.41.21' })
+    const result = await hub.connect(OWNER, 'b1', { target: '115.227.41.21' })
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
     expect(result.target).toBe('test-enapi')
@@ -342,16 +402,16 @@ describe('SessionHub', () => {
       },
     }
     const hub = makeHub(ask)
-    const result = await hub.connect('b1', { target: 'test-enapi' })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(result.ok).toBe(false)
     expect(result.status).toBe('closed')
-    expect(hub.list()).toEqual([])
+    expect(hub.list(OWNER)).toEqual([])
   })
 
   it('wrong code twice then good code asks SMS three times and becomes ready', async () => {
     const ask = queuedAsk(['000', '000', '123456'])
     const hub = makeHub(ask)
-    const result = await hub.connect('b1', { target: 'test-enapi' })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(ask.smsCalls).toBe(3)
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
@@ -360,8 +420,8 @@ describe('SessionHub', () => {
   it('exec whoami after ready returns root', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const connected = await hub.connect('b1', { target: 'test-enapi' })
-    const result = await hub.exec({ alias: 'b1' }, 'whoami')
+    const connected = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const result = await hub.exec(OWNER, { alias: 'b1' }, 'whoami')
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
     expect(connected.sessionId).toBeTruthy()
@@ -370,8 +430,8 @@ describe('SessionHub', () => {
   it('second connect without reset reuses the ready session and does not ask again', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const first = await hub.connect('b1', { target: 'test-enapi' })
-    const second = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const second = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(second.ok).toBe(true)
     expect(second.sessionId).toBe(first.sessionId)
     expect(ask.smsCalls).toBe(1)
@@ -380,8 +440,8 @@ describe('SessionHub', () => {
   it('reset true asks SMS again', async () => {
     const ask = queuedAsk(['123456', '123456'])
     const hub = makeHub(ask)
-    await hub.connect('b1', { target: 'test-enapi' })
-    const reset = await hub.connect('b1', { target: 'test-enapi', reset: true })
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const reset = await hub.connect(OWNER, 'b1', { target: 'test-enapi', reset: true })
     expect(reset.ok).toBe(true)
     expect(reset.status).toBe('ready')
     expect(ask.smsCalls).toBe(2)
@@ -390,7 +450,7 @@ describe('SessionHub', () => {
   it('keeps an ambiguous target for the agent', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    const result = await hub.connect('b1', { target: 'e' })
+    const result = await hub.connect(OWNER, 'b1', { target: 'e' })
     expect(result.ok).toBe(false)
     expect(result.status).toBe('awaiting-host')
     expect(result.error).toBe('target is ambiguous: e')
@@ -412,9 +472,9 @@ describe('SessionHub', () => {
       },
     }
     const hub = makeHub(ask)
-    const first = hub.connect('b1', { target: 'test-enapi' })
+    const first = hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     await started
-    const second = await hub.connect('b1', { target: 'test-enapi' })
+    const second = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(second.ok).toBe(false)
     expect(second.error).toMatch(/busy/i)
     releaseSms('123456')
@@ -426,11 +486,11 @@ describe('SessionHub', () => {
   it('close by alias empties the list', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
-    await hub.connect('b1', { target: 'test-enapi' })
-    expect(hub.list().length).toBe(1)
-    const closed = hub.close({ alias: 'b1' })
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    expect(hub.list(OWNER).length).toBe(1)
+    const closed = hub.close(OWNER, { alias: 'b1' })
     expect(closed.ok).toBe(true)
-    expect(hub.list()).toEqual([])
+    expect(hub.list(OWNER)).toEqual([])
   })
 
   it('closes after three SMS asks that never leave the SMS prompt', async () => {
@@ -446,18 +506,18 @@ describe('SessionHub', () => {
     }
     const ask = queuedAsk(['111', '222', '333', '444', '555'])
     const hub = makeHub(ask, { openIo: async () => io })
-    const result = await hub.connect('b1', { target: 'test-enapi' })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(ask.smsCalls).toBe(3)
     expect(result.ok).toBe(false)
     expect(result.status).toBe('closed')
-    expect(hub.list()).toEqual([])
+    expect(hub.list(OWNER)).toEqual([])
   })
 
   it('exec true completes on the next prompt without a second newline', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { execTimeoutMs: 200 })
-    await hub.connect('b1', { target: 'test-enapi' })
-    const result = await hub.exec({ alias: 'b1' }, 'true')
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const result = await hub.exec(OWNER, { alias: 'b1' }, 'true')
     expect(result.ok).toBe(true)
     expect(result.timedOut).toBe(false)
   })
@@ -486,11 +546,11 @@ describe('SessionHub', () => {
       waitSliceMs: 10,
       execTimeoutMs: 400,
     })
-    await hub.connect('b1', { target: 'test-enapi' })
-    const pending = hub.exec({ alias: 'b1' }, 'sleep', 300)
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const pending = hub.exec(OWNER, { alias: 'b1' }, 'sleep', 300)
     now += 1_000
     await new Promise((resolve) => setTimeout(resolve, 80))
-    expect(hub.list()).toHaveLength(1)
+    expect(hub.list(OWNER)).toHaveLength(1)
     buffer += '\nme@web:~$ '
     const result = await pending
     expect(result.ok).toBe(true)
@@ -499,12 +559,12 @@ describe('SessionHub', () => {
   it('advances readOffset on exec timeout so later read does not replay', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { execTimeoutMs: 80 })
-    await hub.connect('b1', { target: 'test-enapi' })
-    const result = await hub.exec({ alias: 'b1' }, 'hang', 80)
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const result = await hub.exec(OWNER, { alias: 'b1' }, 'hang', 80)
     expect(result.ok).toBe(false)
     expect(result.timedOut).toBe(true)
     expect(result.stdout).toContain('partial-output')
-    const later = await hub.read({ alias: 'b1' })
+    const later = await hub.read(OWNER, { alias: 'b1' })
     expect(later.ok).toBe(true)
     expect(later.stdout).toBe('')
   })
@@ -518,7 +578,7 @@ describe('SessionHub', () => {
         return scriptedIo()
       },
     })
-    const result = await hub.connect('b1', { target: 'test-enapi', signal: ac.signal })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi', signal: ac.signal })
     expect(result.ok).toBe(true)
     expect(seen).toEqual([ac.signal])
   })
@@ -532,7 +592,7 @@ describe('SessionHub', () => {
         return scriptedIo()
       },
     })
-    const result = await hub.connect('b1', { target: 'test-enapi', agent })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi', agent })
     expect(result.ok).toBe(true)
     expect(seen).toEqual([agent])
   })
@@ -545,14 +605,14 @@ describe('SessionHub', () => {
     store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath, defaultTarget: 'test-enapi' })
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { store })
-    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(first.ok).toBe(true)
     unlinkSync(keyPath)
-    const reset = await hub.connect('b1', { target: 'test-enapi', reset: true })
+    const reset = await hub.connect(OWNER, 'b1', { target: 'test-enapi', reset: true })
     expect(reset.ok).toBe(false)
     expect(reset.error).toMatch(/private key not found/)
-    expect(hub.list()).toHaveLength(1)
-    expect(hub.list()[0]?.sessionId).toBe(first.sessionId)
+    expect(hub.list(OWNER)).toHaveLength(1)
+    expect(hub.list(OWNER)[0]?.sessionId).toBe(first.sessionId)
   })
 
   it('0-row menu keeps the session; send index then exec works', async () => {
@@ -580,19 +640,19 @@ describe('SessionHub', () => {
         return io
       },
     })
-    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(first.ok).toBe(false)
     expect(first.status).toBe('awaiting-host')
     expect(first.sessionId).toBeTruthy()
-    expect(hub.list()).toHaveLength(1)
-    expect(hub.list()[0]?.status).toBe('awaiting-host')
+    expect(hub.list(OWNER)).toHaveLength(1)
+    expect(hub.list(OWNER)[0]?.status).toBe('awaiting-host')
     expect(opens).toBe(1)
 
-    const sent = await hub.send({ sessionId: first.sessionId }, '1\n')
+    const sent = await hub.send(OWNER, { sessionId: first.sessionId }, '1\n')
     expect(sent.ok).toBe(true)
-    expect(hub.list()[0]?.status).toBe('ready')
+    expect(hub.list(OWNER)[0]?.status).toBe('ready')
 
-    const result = await hub.exec({ sessionId: first.sessionId }, 'whoami')
+    const result = await hub.exec(OWNER, { sessionId: first.sessionId }, 'whoami')
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
     expect(opens).toBe(1)
@@ -619,12 +679,12 @@ describe('SessionHub', () => {
         return io
       },
     })
-    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
     expect(opens).toBe(1)
 
     buffer += '\nme@web:~$ '
-    const second = await hub.connect('b1', { target: 'test-enapi' })
+    const second = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(second.ok).toBe(true)
     expect(second.sessionId).toBe(first.sessionId)
     expect(second.status).toBe('ready')
@@ -644,19 +704,19 @@ describe('SessionHub', () => {
     } as SessionIo
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { openIo: async () => io })
-    const connected = await hub.connect('b1', { target: 'test-enapi' })
+    const connected = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(connected.ok).toBe(true)
     closer?.()
 
-    const exec = await hub.exec({ alias: 'b1' }, 'whoami')
+    const exec = await hub.exec(OWNER, { alias: 'b1' }, 'whoami')
     expect(exec.ok).toBe(false)
     expect(exec.error).toMatch(/reconnect|sshx_connect/i)
 
-    const sent = await hub.send({ alias: 'b1' }, 'x')
+    const sent = await hub.send(OWNER, { alias: 'b1' }, 'x')
     expect(sent.ok).toBe(false)
     expect(sent.error).toMatch(/reconnect|sshx_connect/i)
 
-    const read = await hub.read({ alias: 'b1' })
+    const read = await hub.read(OWNER, { alias: 'b1' })
     expect(read.ok).toBe(false)
     expect(read.error).toMatch(/reconnect|sshx_connect/i)
   })
@@ -685,7 +745,7 @@ describe('SessionHub', () => {
       handshakeTimeoutMs: 30,
       execTimeoutMs: 300,
     })
-    const result = await hub.connect('b1', { target: 'test-enapi' })
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(result.ok).toBe(true)
     expect(result.status).toBe('ready')
   })
@@ -693,16 +753,16 @@ describe('SessionHub', () => {
   it('exec abort signal stops the poll loop and releases the alias lock', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask, { execTimeoutMs: 5_000, waitSliceMs: 10 })
-    await hub.connect('b1', { target: 'test-enapi' })
+    await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     const ac = new AbortController()
     const started = Date.now()
-    const pending = hub.exec({ alias: 'b1' }, 'hang', 30_000, ac.signal)
+    const pending = hub.exec(OWNER, { alias: 'b1' }, 'hang', 30_000, ac.signal)
     await new Promise((resolve) => setTimeout(resolve, 30))
     ac.abort()
     const aborted = await pending
     expect(aborted.ok).toBe(false)
     expect(Date.now() - started).toBeLessThan(1_000)
-    const again = await hub.exec({ alias: 'b1' }, 'whoami')
+    const again = await hub.exec(OWNER, { alias: 'b1' }, 'whoami')
     expect(again.ok).toBe(true)
     expect(again.stdout).toContain('root')
   })
@@ -728,12 +788,12 @@ describe('SessionHub', () => {
       idleMs: 40,
       waitSliceMs: 10,
     })
-    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
-    expect(hub.list()).toHaveLength(1)
+    expect(hub.list(OWNER)).toHaveLength(1)
     now += 1_000
     await new Promise((resolve) => setTimeout(resolve, 80))
-    expect(hub.list()).toEqual([])
+    expect(hub.list(OWNER)).toEqual([])
   })
 
   it('aborting send during handshake wait fails quickly', async () => {
@@ -754,19 +814,19 @@ describe('SessionHub', () => {
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
     })
-    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
 
     const ac = new AbortController()
     const started = Date.now()
-    const pending = hub.send({ alias: 'b1' }, '1\n', ac.signal)
+    const pending = hub.send(OWNER, { alias: 'b1' }, '1\n', ac.signal)
     await new Promise((resolve) => setTimeout(resolve, 30))
     ac.abort()
     const aborted = await pending
     expect(aborted.ok).toBe(false)
     expect(aborted.error).toMatch(/abort/i)
     expect(Date.now() - started).toBeLessThan(1_000)
-    expect(hub.list()[0]?.status).toBe('awaiting-host')
+    expect(hub.list(OWNER)[0]?.status).toBe('awaiting-host')
   })
 
   it('aborting read during handshake wait fails quickly', async () => {
@@ -787,18 +847,18 @@ describe('SessionHub', () => {
       waitSliceMs: 10,
       execTimeoutMs: 5_000,
     })
-    const first = await hub.connect('b1', { target: 'test-enapi' })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
     expect(first.status).toBe('awaiting-host')
 
     const ac = new AbortController()
     const started = Date.now()
-    const pending = hub.read({ alias: 'b1' }, ac.signal)
+    const pending = hub.read(OWNER, { alias: 'b1' }, ac.signal)
     await new Promise((resolve) => setTimeout(resolve, 30))
     ac.abort()
     const aborted = await pending
     expect(aborted.ok).toBe(false)
     expect(aborted.error).toMatch(/abort/i)
     expect(Date.now() - started).toBeLessThan(1_000)
-    expect(hub.list()[0]?.status).toBe('awaiting-host')
+    expect(hub.list(OWNER)[0]?.status).toBe('awaiting-host')
   })
 })

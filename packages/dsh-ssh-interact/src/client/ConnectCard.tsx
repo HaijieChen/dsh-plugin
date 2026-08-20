@@ -3,6 +3,7 @@ import { liveStatus, type LiveSnapshot } from './api.ts'
 import { ensureCss } from './styles.ts'
 
 interface ConnectCardProps {
+  sessionId: string
   block?: { kind?: string }
 }
 
@@ -15,7 +16,7 @@ export function ConnectCard(props: ConnectCardProps) {
     let cancelled = false
     const tick = async () => {
       try {
-        const next = await liveStatus()
+        const next = await liveStatus(props.sessionId)
         if (!cancelled) setLive(next)
       } catch {
         // ignore
@@ -27,7 +28,7 @@ export function ConnectCard(props: ConnectCardProps) {
       cancelled = true
       window.clearInterval(timer)
     }
-  }, [])
+  }, [props.sessionId])
 
   const label = live.prompt?.kind === 'sms'
     ? '等待短信验证码…'

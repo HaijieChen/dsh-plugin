@@ -93,21 +93,14 @@ export function registerHostRoutes(ctx: Context, store: ConfigStore, gui: GuiCon
       }
       const url = new URL(req.url ?? '/', 'http://127.0.0.1')
       const rest = url.pathname === LIVE_PATH ? '' : url.pathname.slice(LIVE_PATH.length + 1)
+      const ownerId = url.searchParams.get('owner')
+      if (ownerId === null || ownerId === '') {
+        writeJson(res, 400, { error: 'owner is required' })
+        return
+      }
       try {
         if (req.method === 'GET' && rest === '') {
-          writeJson(res, 200, gui.snapshot())
-          return
-        }
-        if (req.method === 'POST' && rest === 'connect') {
-          const body = await readJsonBody(req) as Record<string, unknown>
-          const alias = typeof body.alias === 'string' ? body.alias : ''
-          if (alias === '') {
-            writeJson(res, 400, { error: 'alias is required' })
-            return
-          }
-          const target = typeof body.target === 'string' ? body.target : undefined
-          const discover = body.discover === true
-          writeJson(res, 200, gui.start(alias, { target, reset: true, discover }))
+          writeJson(res, 200, gui.snapshot(ownerId))
           return
         }
         if (req.method === 'POST' && rest === 'answer') {
@@ -117,11 +110,11 @@ export function registerHostRoutes(ctx: Context, store: ConfigStore, gui: GuiCon
             writeJson(res, 400, { error: 'value is required' })
             return
           }
-          writeJson(res, 200, gui.answer(value))
+          writeJson(res, 200, gui.answer(ownerId, value))
           return
         }
         if (req.method === 'POST' && rest === 'close') {
-          writeJson(res, 200, gui.close())
+          writeJson(res, 200, gui.close(ownerId))
           return
         }
         writeJson(res, 405, { error: 'method not allowed' })

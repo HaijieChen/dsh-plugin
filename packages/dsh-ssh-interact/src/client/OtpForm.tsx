@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { liveAnswer, type LiveSnapshot } from './api.ts'
 
-export function OtpForm(props: { live: LiveSnapshot; onLive: (live: LiveSnapshot) => void }) {
+export function OtpForm(props: { sessionId: string; live: LiveSnapshot; onLive: (live: LiveSnapshot) => void }) {
   const [otp, setOtp] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -12,7 +12,7 @@ export function OtpForm(props: { live: LiveSnapshot; onLive: (live: LiveSnapshot
     setBusy(true)
     setError(null)
     try {
-      props.onLive(await liveAnswer(value.trim()))
+      props.onLive(await liveAnswer(props.sessionId, value.trim()))
       setOtp('')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))

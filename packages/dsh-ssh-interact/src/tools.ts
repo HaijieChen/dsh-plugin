@@ -14,6 +14,12 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+function requireOwner(exec: { agent?: { id: string } }): string {
+  const ownerId = exec.agent?.id
+  if (ownerId === undefined || ownerId === '') throw new Error('agent-owned session required')
+  return ownerId
+}
+
 function screenExcerpt(screen: string): string {
   const lines = screen.split(/\r?\n/)
   const clipped = lines.length > 20 ? lines.slice(-20).join('\n') : screen
@@ -167,15 +173,16 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
     },
     async execute(args, exec) {
       try {
+        const ownerId = requireOwner(exec)
         if (gui !== undefined) {
-          return await gui.connect(args.alias, {
+          return await gui.connect(ownerId, args.alias, {
             target: args.target,
             reset: args.reset,
             discover: args.discover,
             signal: exec.signal,
           })
         }
-        return await hub.connect(args.alias, {
+        return await hub.connect(ownerId, args.alias, {
           target: args.target,
           reset: args.reset,
           discover: args.discover,
@@ -190,7 +197,7 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
 
   const execTool = defineTool({
     name: 'sshx_exec',
-    description: 'Run one command on a ready PTY session (alias or sessionId). Reads until the next shell prompt.',
+    description: 'Run one command on a ready PTY session owned by this conversation (alias or sessionId). Reads until the next shell prompt.',
     parameters: {
       alias: { type: 'string', description: 'Bastion alias when it has a single ready session.' },
       sessionId: { type: 'string', description: 'Exact session id from sshx_connect / sshx_sessions.' },
@@ -219,7 +226,9 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
     },
     async execute(args, exec) {
       try {
+        const ownerId = requireOwner(exec)
         const result = await hub.exec(
+          ownerId,
           { alias: args.alias, sessionId: args.sessionId },
           args.command,
           args.timeoutMs,
@@ -254,7 +263,17 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
       },
     },
     async execute(args, exec) {
-      return withReconnectHint(await hub.send({ alias: args.alias, sessionId: args.sessionId }, args.data, exec.signal))
+      try {
+        const ownerId = requireOwner(exec)
+        return withReconnectHint(await hub.send(
+          ownerId,
+          { alias: args.alias, sessionId: args.sessionId },
+          args.data,
+          exec.signal,
+        ))
+      } catch (err) {
+        return { ok: false, error: errorMessage(err) }
+      }
     },
   })
 
@@ -281,13 +300,22 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
       },
     },
     async execute(args, exec) {
-      return withReconnectHint(await hub.read({ alias: args.alias, sessionId: args.sessionId }, exec.signal))
+      try {
+        const ownerId = requireOwner(exec)
+        return withReconnectHint(await hub.read(
+          ownerId,
+          { alias: args.alias, sessionId: args.sessionId },
+          exec.signal,
+        ))
+      } catch (err) {
+        return { ok: false, stdout: '', error: errorMessage(err) }
+      }
     },
   })
 
   const sessions = defineTool({
     name: 'sshx_sessions',
-    description: 'List live interactive sessions (id, alias, status, target). Never includes SMS codes.',
+    description: 'List live interactive sessions owned by this conversation (id, alias, status, target). Never includes SMS codes.',
     parameters: {},
     output: {
       schema: {
@@ -309,9 +337,11 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
               },
             },
           },
+          error: { type: 'string' },
         },
       },
       render(_args, value) {
+        if (value.error !== undefined) return text(`sessions failed: ${value.error}`)
         if (value.sessions.length === 0) return text('no sessions')
         return text(value.sessions.map((session) => {
           const target = session.target ? ` ${session.target}` : ''
@@ -319,14 +349,18 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
         }).join('\n'))
       },
     },
-    async execute() {
-      return { sessions: hub.list() }
+    async execute(_args, exec) {
+      try {
+        return { sessions: hub.list(requireOwner(exec)) }
+      } catch (err) {
+        return { sessions: [], error: errorMessage(err) }
+      }
     },
   })
 
   const close = defineTool({
     name: 'sshx_close',
-    description: 'Close one session by sessionId, or every session for an alias.',
+    description: 'Close one session by sessionId, every session for an alias, or all sessions owned by this conversation.',
     parameters: {
       alias: { type: 'string', description: 'Close every session for this alias.' },
       sessionId: { type: 'string', description: 'Close this exact session.' },
@@ -338,14 +372,20 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
         properties: {
           ok: { type: 'boolean', required: true },
           closed: { type: 'integer', required: true },
+          error: { type: 'string' },
         },
       },
       render(_args, value) {
+        if (value.error !== undefined) return text(`close failed: ${value.error}`)
         return text(`closed ${value.closed} session(s)`)
       },
     },
-    async execute(args) {
-      return hub.close({ alias: args.alias, sessionId: args.sessionId })
+    async execute(args, exec) {
+      try {
+        return hub.close(requireOwner(exec), { alias: args.alias, sessionId: args.sessionId })
+      } catch (err) {
+        return { ok: false, closed: 0, error: errorMessage(err) }
+      }
     },
   })
 

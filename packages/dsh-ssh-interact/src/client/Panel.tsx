@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
-import { addAsset, deleteHost, listHosts, liveConnect, setDefaultTarget, upsertHost, type HostSummary } from './api.ts'
+import { addAsset, deleteHost, listHosts, setDefaultTarget, upsertHost, type HostSummary } from './api.ts'
 
 interface FormState {
   alias: string
@@ -85,13 +85,6 @@ export function HostsPanel() {
   const doSetDefault = async (alias: string, value: string): Promise<void> => {
     setBusy(true)
     try { await setDefaultTarget(alias, value); await load() }
-    catch (c) { setError(c instanceof Error ? c.message : String(c)) }
-    finally { setBusy(false) }
-  }
-
-  const doRefresh = async (alias: string): Promise<void> => {
-    setBusy(true); setError(null)
-    try { await liveConnect(alias, undefined, true) }
     catch (c) { setError(c instanceof Error ? c.message : String(c)) }
     finally { setBusy(false) }
   }
@@ -207,7 +200,6 @@ export function HostsPanel() {
               <span className="sx_assetCount">{assets.length} 台资源机</span>
               {host.defaultTarget && <span className="sx_badge">→ {host.defaultTarget}</span>}
               <span className="sx_spacer" />
-              <button type="button" className="sx_link" disabled={busy} onClick={() => { void doRefresh(host.alias) }}>刷新</button>
             </div>
 
             {assets.length > 3 && (
@@ -229,7 +221,7 @@ export function HostsPanel() {
                         disabled={busy || on}
                         onClick={() => { void doSetDefault(host.alias, val) }}
                       >
-                        {on ? '直连中' : '设为直连'}
+                        {on ? '默认' : '设为默认'}
                       </button>
                     </div>
                   )
@@ -237,7 +229,7 @@ export function HostsPanel() {
               </div>
             )}
 
-            {assets.length === 0 && <p className="sx_hint">点「刷新」走一次菜单自动发现，或手动添加</p>}
+            {assets.length === 0 && <p className="sx_hint">Agent 连接时会自动记录，也可手动添加</p>}
 
             {/* Add asset inline */}
             {addingFor === host.alias ? (

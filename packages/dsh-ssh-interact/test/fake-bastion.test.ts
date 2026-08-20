@@ -9,6 +9,8 @@ import type { AskUser } from '../src/session.ts'
 import { SessionHub } from '../src/session.ts'
 import { ConfigStore } from '../src/store.ts'
 
+const OWNER = 'owner-a'
+
 const HOST_KEY = `-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 QyNTUxOQAAACCyOMGts0WaAdug9NeXbGn2Jrt4wwiO64dumxV2a1IgKQAAAJBOfs+eTn7P
@@ -158,12 +160,12 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const connected = await hub.connect('b1', { target: '115.227.41.21' })
+    const connected = await hub.connect(OWNER, 'b1', { target: '115.227.41.21' })
     expect(connected.ok).toBe(true)
     expect(connected.status).toBe('ready')
     expect(ask.smsCalls).toBe(1)
 
-    const result = await hub.exec({ alias: 'b1' }, 'whoami')
+    const result = await hub.exec(OWNER, { alias: 'b1' }, 'whoami')
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
   }, 20_000)
@@ -188,12 +190,12 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const connected = await hub.connect('b1', { target: '115.227.41.21' })
+    const connected = await hub.connect(OWNER, 'b1', { target: '115.227.41.21' })
     expect(connected.ok).toBe(true)
     expect(connected.status).toBe('ready')
     expect(ask.smsCalls).toBe(1)
 
-    const result = await hub.exec({ alias: 'b1' }, 'whoami')
+    const result = await hub.exec(OWNER, { alias: 'b1' }, 'whoami')
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
   }, 20_000)
@@ -271,7 +273,7 @@ describe('fake bastion', () => {
     hubs.push(aborted)
     const ac = new AbortController()
     const abortStarted = Date.now()
-    const abortPending = aborted.connect('b1', { signal: ac.signal })
+    const abortPending = aborted.connect(OWNER, 'b1', { signal: ac.signal })
     ac.abort()
     const abortResult = await abortPending
     expect(abortResult.ok).toBe(false)
@@ -285,7 +287,7 @@ describe('fake bastion', () => {
     })
     hubs.push(timed)
     const timeoutStarted = Date.now()
-    const timeoutResult = await timed.connect('b1')
+    const timeoutResult = await timed.connect(OWNER, 'b1')
     expect(timeoutResult.ok).toBe(false)
     expect(Date.now() - timeoutStarted).toBeLessThan(3_000)
   }, 8_000)
@@ -316,7 +318,7 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const connected = await hub.connect('b1', { target: '115.227.41.21' })
+    const connected = await hub.connect(OWNER, 'b1', { target: '115.227.41.21' })
     expect(connected.ok).toBe(true)
     expect(connected.status).toBe('ready')
     expect(connected.error ?? '').not.toMatch(/timed out|timeout/i)

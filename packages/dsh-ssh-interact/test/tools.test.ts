@@ -92,7 +92,7 @@ describe('createTools', () => {
       'sshx_close',
     ])
     expect(byName.sshx_connect?.timeoutMs).toBe(360000)
-    expect(byName.sshx_search_assets?.timeoutMs).toBe(900000)
+    expect(byName.sshx_search_assets?.timeoutMs).toBe(1200000)
     expect(byName.sshx_search_assets?.parameters).toMatchObject({ additionalProperties: false })
     expect(byName.sshx_connect?.parameters).toMatchObject({
       additionalProperties: false,

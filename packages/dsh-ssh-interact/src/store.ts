@@ -399,25 +399,26 @@ function withProvenance(asset: BastionAsset, provenance: AssetProvenance): Basti
   return { ...normalizeAsset(asset), provenance }
 }
 
-function normalizeInventory(value: InventoryMetadata | undefined): InventoryMetadata | undefined {
-  if (value === undefined) return undefined
-  if (!isNonNegativeInteger(value.revision) || !isNonNegativeInteger(value.refreshGeneration)) return undefined
-  const committedGeneration = value.committedGeneration
-  const committedAt = value.committedAt
+function normalizeInventory(value: unknown): InventoryMetadata | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const candidate = value as Partial<InventoryMetadata>
+  if (!isNonNegativeInteger(candidate.revision) || !isNonNegativeInteger(candidate.refreshGeneration)) return undefined
+  const committedGeneration = candidate.committedGeneration
+  const committedAt = candidate.committedAt
   if (committedGeneration === undefined && committedAt === undefined) {
-    return { revision: value.revision, refreshGeneration: value.refreshGeneration }
+    return { revision: candidate.revision, refreshGeneration: candidate.refreshGeneration }
   }
   if (
     !isPositiveInteger(committedGeneration)
-    || committedGeneration > value.refreshGeneration
-    || value.revision < 1
+    || committedGeneration > candidate.refreshGeneration
+    || candidate.revision < 1
     || typeof committedAt !== 'number'
     || !Number.isFinite(committedAt)
     || committedAt < 0
   ) return undefined
   return {
-    revision: value.revision,
-    refreshGeneration: value.refreshGeneration,
+    revision: candidate.revision,
+    refreshGeneration: candidate.refreshGeneration,
     committedGeneration,
     committedAt,
   }

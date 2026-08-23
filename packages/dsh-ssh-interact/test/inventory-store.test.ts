@@ -171,6 +171,18 @@ describe('transactional inventory store', () => {
     expect(store.find('b1')?.assets?.find((asset) => asset.ip === '10.0.0.1')?.provenance).toBe('discovered')
   })
 
+  it('degrades malformed inventory metadata to unknown without bricking the store', () => {
+    const fx = fixture()
+    fx.store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const raw = JSON.parse(readFileSync(fx.path, 'utf8')) as { hosts: Array<Record<string, unknown>> }
+    raw.hosts[0]!.inventory = null
+    writeFileSync(fx.path, `${JSON.stringify(raw, null, 2)}\n`)
+
+    expect(fx.store.inventorySnapshot('b1', 1_000).status.freshness).toBe('unknown')
+    expect(() => fx.store.setDefaultTarget('b1', 'app')).not.toThrow()
+    expect(fx.store.find('b1')?.inventory).toBeUndefined()
+  })
+
   it('uses exact TTL boundaries and fails closed for future metadata', () => {
     const fx = fixture(1_000)
     fx.store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })

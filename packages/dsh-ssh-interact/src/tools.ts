@@ -314,7 +314,7 @@ export function createTools(
   const search = closeParameters(defineTool({
     name: 'sshx_search_assets',
     description: 'Search cached bastion resource machines by alias and non-empty name/IP query. Cache-only by default (no owner, network, or MFA). Set refresh=true only when an explicit authoritative refresh is required; reset=true acknowledges a prior reset-required result.',
-    timeoutMs: 900000,
+    timeoutMs: 1200000,
     parameters: {
       alias: { type: 'string', required: true, description: 'Configured bastion alias.' },
       query: { type: 'string', required: true, description: 'Non-empty resource name or canonical IPv4 query.' },

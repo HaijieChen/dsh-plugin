@@ -215,26 +215,16 @@ export class ConfigStore {
   }
 
   inventoryStatus(alias: string, ttlMs: number): InventoryStatus {
-    if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_INVENTORY_TTL_MS) {
-      return { freshness: 'unknown' }
-    }
-    const entry = this.find(alias)
-    const inventory = normalizeInventory(entry?.inventory)
-    if (
-      inventory?.committedAt === undefined
-      || inventory.committedGeneration === undefined
-      || inventory.revision < 1
-    ) return { freshness: 'unknown' }
-    const now = this.now()
-    if (!Number.isFinite(now)) return { freshness: 'unknown' }
-    const age = now - inventory.committedAt
-    const status: InventoryStatus = {
-      freshness: age < 0 ? 'unknown' : age < ttlMs ? 'fresh' : 'stale',
-      revision: inventory.revision,
-      generation: inventory.committedGeneration,
-      committedAt: inventory.committedAt,
-    }
-    return status
+    return this.inventorySnapshot(alias, ttlMs).status
+  }
+
+  inventorySnapshot(alias: string, ttlMs: number): {
+    host?: InteractHost
+    status: InventoryStatus
+  } {
+    const host = this.read().hosts.find((entry) => entry.alias === alias)
+    const status = evaluateInventoryStatus(host?.inventory, this.now(), ttlMs)
+    return host === undefined ? { status } : { host, status }
   }
 
   setDefaultTarget(alias: string, target: string): InteractHost | undefined {
@@ -373,6 +363,29 @@ function normalizeInventory(value: InventoryMetadata | undefined): InventoryMeta
     refreshGeneration: value.refreshGeneration,
     committedGeneration,
     committedAt,
+  }
+}
+
+function evaluateInventoryStatus(
+  value: InventoryMetadata | undefined,
+  now: number,
+  ttlMs: number,
+): InventoryStatus {
+  if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_INVENTORY_TTL_MS || !Number.isFinite(now)) {
+    return { freshness: 'unknown' }
+  }
+  const inventory = normalizeInventory(value)
+  if (
+    inventory?.committedAt === undefined
+    || inventory.committedGeneration === undefined
+    || inventory.revision < 1
+  ) return { freshness: 'unknown' }
+  const age = now - inventory.committedAt
+  return {
+    freshness: age < 0 ? 'unknown' : age < ttlMs ? 'fresh' : 'stale',
+    revision: inventory.revision,
+    generation: inventory.committedGeneration,
+    committedAt: inventory.committedAt,
   }
 }
 

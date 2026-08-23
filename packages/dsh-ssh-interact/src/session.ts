@@ -11,8 +11,8 @@ import {
 } from './prompt.ts'
 import { openPtySession } from './pty.ts'
 import { expandHome, type ConfigStore } from './store.ts'
-import { loginUsername } from './target.ts'
-import type { InteractHost, SessionStatus } from './types.ts'
+import { authorizedLoginUsername } from './target.ts'
+import type { BastionAsset, InteractHost, SessionStatus } from './types.ts'
 
 export type OwnerId = string
 
@@ -50,6 +50,18 @@ export interface ConnectResult {
   inventoryComplete?: boolean
 }
 
+export interface InventoryRefreshResult {
+  ok: boolean
+  kind: 'reset-required' | 'inventory-refreshed' | 'refresh-failed'
+  alias: string
+  inventoryMutated: boolean
+  resetPerformed: boolean
+  session?: { sessionId: string; status: SessionStatus }
+  inventory?: { revision: number; generation: number; committedAt: number }
+  recovery: 'acknowledge-reset' | 'connect' | 'retry-refresh'
+  errorCode?: 'alias-not-found' | 'alias-busy' | 'incomplete' | 'commit-rejected' | 'persistence-failed' | 'internal-error'
+}
+
 export interface ExecResult {
   ok: boolean
   timedOut: boolean
@@ -69,6 +81,8 @@ interface SessionRecord {
   lastUsed: number
   readOffset: number
   handshakeConsumed: number
+  inventoryAssets?: BastionAsset[]
+  inventoryComplete?: boolean
 }
 
 const HANDSHAKE_MS = 15_000
@@ -78,6 +92,7 @@ const DEFAULT_EXEC_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_OUTPUT = 2 * 1024 * 1024
 const DEFAULT_WAIT_SLICE_MS = 100
 const DEFAULT_MENU_SETTLE_MS = 500
+const DEFAULT_INVENTORY_TTL_MS = 24 * 60 * 60_000
 const RECENT_BYTES = 4 * 1024
 const RECENT_LINES = 30
 const MAX_SMS_ATTEMPTS = 3
@@ -99,6 +114,7 @@ export class SessionHub {
   private readonly maxOutputBytes: number
   private readonly waitSliceMs: number
   private readonly menuSettleMs: number
+  private readonly inventoryTtlMs: number
   private readonly sessions = new Map<string, SessionRecord>()
   private readonly locks = new Set<string>()
   private nextId = 1
@@ -116,6 +132,7 @@ export class SessionHub {
     maxOutputBytes?: number
     waitSliceMs?: number
     menuSettleMs?: number
+    inventoryTtlMs?: number
   }) {
     this.store = opts.store
     this.ask = opts.ask
@@ -128,8 +145,123 @@ export class SessionHub {
     this.maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT
     this.waitSliceMs = opts.waitSliceMs ?? DEFAULT_WAIT_SLICE_MS
     this.menuSettleMs = opts.menuSettleMs ?? DEFAULT_MENU_SETTLE_MS
+    this.inventoryTtlMs = opts.inventoryTtlMs ?? DEFAULT_INVENTORY_TTL_MS
     this.sweeper = setInterval(() => this.sweepIdle(), this.idleMs / 4)
     this.sweeper.unref?.()
+  }
+
+  async refreshInventory(
+    ownerId: OwnerId,
+    alias: string,
+    options?: { reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
+  ): Promise<InventoryRefreshResult> {
+    const ready = this.findLive(ownerId, alias)
+    if (ready?.status === 'ready' && options?.reset !== true) {
+      return {
+        ok: false,
+        kind: 'reset-required',
+        alias,
+        inventoryMutated: false,
+        resetPerformed: false,
+        session: { sessionId: ready.sessionId, status: ready.status },
+        recovery: 'acknowledge-reset',
+      }
+    }
+
+    let token
+    try {
+      token = this.store.beginInventoryRefresh(alias)
+    } catch {
+      return {
+        ok: false,
+        kind: 'refresh-failed',
+        alias,
+        inventoryMutated: false,
+        resetPerformed: false,
+        recovery: 'retry-refresh',
+        errorCode: 'persistence-failed',
+      }
+    }
+    if (token === undefined) {
+      return {
+        ok: false,
+        kind: 'refresh-failed',
+        alias,
+        inventoryMutated: false,
+        resetPerformed: false,
+        recovery: 'retry-refresh',
+        errorCode: 'alias-not-found',
+      }
+    }
+
+    const resetPerformed = ready?.status === 'ready' && options?.reset === true
+    const connected = await this.connect(ownerId, alias, {
+      discover: true,
+      reset: options?.reset,
+      signal: options?.signal,
+      agent: options?.agent,
+      ask: options?.ask,
+    })
+    const session = connected.sessionId === undefined ? undefined : this.sessions.get(connected.sessionId)
+    const sessionInfo = session === undefined
+      ? undefined
+      : { sessionId: session.sessionId, status: session.status }
+    if (session?.inventoryComplete !== true || session.inventoryAssets === undefined) {
+      return {
+        ok: false,
+        kind: 'refresh-failed',
+        alias,
+        inventoryMutated: false,
+        resetPerformed,
+        ...(sessionInfo === undefined ? {} : { session: sessionInfo }),
+        recovery: 'retry-refresh',
+        errorCode: 'incomplete',
+      }
+    }
+
+    try {
+      const committed = this.store.commitInventory(token, session.inventoryAssets, { complete: true })
+      if (!committed.ok) {
+        return {
+          ok: false,
+          kind: 'refresh-failed',
+          alias,
+          inventoryMutated: false,
+          resetPerformed,
+          session: sessionInfo,
+          recovery: 'retry-refresh',
+          errorCode: 'commit-rejected',
+        }
+      }
+      session.lastError = undefined
+      session.inventoryAssets = undefined
+      session.inventoryComplete = undefined
+      return {
+        ok: true,
+        kind: 'inventory-refreshed',
+        alias,
+        inventoryMutated: true,
+        resetPerformed,
+        session: sessionInfo,
+        inventory: {
+          revision: committed.revision,
+          generation: committed.generation,
+          committedAt: committed.committedAt,
+        },
+        recovery: 'connect',
+      }
+    } catch {
+      return {
+        ok: false,
+        kind: 'refresh-failed',
+        alias,
+        inventoryMutated: false,
+        resetPerformed,
+        session: sessionInfo,
+        recovery: 'retry-refresh',
+        errorCode: 'persistence-failed',
+      }
+    }
   }
 
   async connect(
@@ -137,7 +269,8 @@ export class SessionHub {
     alias: string,
     options?: { target?: string; reset?: boolean; discover?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<ConnectResult> {
-    const host = this.store.find(alias)
+    const inventory = this.store.inventorySnapshot(alias, this.inventoryTtlMs)
+    const host = inventory.host
     if (!host) return fail(alias, 'alias not found — use sshx_add')
     const lockKey = this.lockKey(ownerId, alias)
 
@@ -175,7 +308,10 @@ export class SessionHub {
     try {
       const kiAsked = { value: false }
       const target = options?.discover === true ? undefined : options?.target
-      const loginHost = { ...host, user: loginUsername(host.user, target, host) }
+      const loginHost = {
+        ...host,
+        user: authorizedLoginUsername(host.user, target, host, inventory.status.freshness),
+      }
       let io: SessionIo
       try {
         io = await this.openIo(loginHost, { ...options, kiAsked })
@@ -357,7 +493,7 @@ export class SessionHub {
   private async handshake(
     session: SessionRecord,
     host: InteractHost,
-    options?: { target?: string; reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser; postAuth?: boolean },
+    options?: { target?: string; reset?: boolean; discover?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser; postAuth?: boolean },
   ): Promise<ConnectResult> {
     const ask = options?.ask ?? this.ask
     let consumed = session.handshakeConsumed
@@ -432,11 +568,15 @@ export class SessionHub {
         const incompleteGateShellDiscovery = needle === undefined
           && isGateShellMenu(menuScreen)
           && !settled.inventoryComplete
-        if (rows.length > 0 && !incompleteGateShellDiscovery) {
-          this.store.saveAssets(session.alias, rows.map((row) => {
-            const asset = { name: row.name, index: row.index }
-            return row.ip === undefined ? asset : { ...asset, ip: row.ip }
-          }))
+        const menuAssets = rows.map((row) => {
+          const asset = { name: row.name, index: row.index }
+          return row.ip === undefined ? asset : { ...asset, ip: row.ip }
+        })
+        if (options?.discover === true) {
+          session.inventoryComplete = settled.inventoryComplete
+          session.inventoryAssets = settled.inventoryComplete ? menuAssets : undefined
+        } else if (rows.length > 0 && !incompleteGateShellDiscovery) {
+          this.store.saveAssets(session.alias, menuAssets)
         }
         let menuError: string | undefined
         if (rows.length === 0) menuError = 'host menu not parsed'

@@ -33,6 +33,21 @@ function scriptedIo(): SessionIo {
   }
 }
 
+function assetMenuIo(): SessionIo {
+  let buffer = '请输入短信验证码:'
+  return {
+    write(data: string) {
+      if (data === '123456\n') {
+        buffer += '\n[1] app-test32.1  10.20.32.1\n请选择主机:'
+      } else if (data === '1\n') {
+        buffer += '\nme@web:~$ '
+      }
+    },
+    readSince(offset: number) { return buffer.slice(offset) },
+    close() {},
+  }
+}
+
 function queuedAsk(sms: string[]): AskUser & { smsCalls: number } {
   const smsQueue = [...sms]
   const ask = {
@@ -158,7 +173,8 @@ describe('SessionHub', () => {
 
   it('logs in as user@ip when the Agent target is a known asset', async () => {
     const store = tempStore()
-    store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: 'app-test32.1', ip: '10.20.32.1' }], { complete: true })
     store.setDefaultTarget('b1', '10.20.32.1')
     let seenUser = ''
     const ask = queuedAsk(['123456'])
@@ -184,9 +200,54 @@ describe('SessionHub', () => {
     expect(result.status).toBe('ready')
   })
 
-  it('falls back to the bastion user when user@ip auth fails before MFA', async () => {
+  it('does not direct-login from an observed mapping', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
+    let seenUser = ''
+    const hub = makeHub(queuedAsk(['123456']), {
+      store,
+      openIo: async (host) => {
+        seenUser = host.user
+        return assetMenuIo()
+      },
+    })
+
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
+
+    expect(seenUser).toBe('me')
+    expect(result.ok).toBe(true)
+  })
+
+  it('does not direct-login from an expired authoritative mapping', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    let now = 1
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => now)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: 'app-test32.1', ip: '10.20.32.1' }], { complete: true })
+    now = 1_001
+    let seenUser = ''
+    const hub = makeHub(queuedAsk(['123456']), {
+      store,
+      inventoryTtlMs: 1_000,
+      openIo: async (host) => {
+        seenUser = host.user
+        return assetMenuIo()
+      },
+    })
+
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
+
+    expect(seenUser).toBe('me')
+    expect(result.ok).toBe(true)
+  })
+
+  it('falls back to the bastion user when user@ip auth fails before MFA', async () => {
+    const store = tempStore()
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: 'app-test32.1', ip: '10.20.32.1' }], { complete: true })
     store.setDefaultTarget('b1', '10.20.32.1')
     const seenUsers: string[] = []
     const ask = queuedAsk(['123456'])
@@ -355,19 +416,77 @@ describe('SessionHub', () => {
       waitSliceMs: 5,
     })
 
-    const result = await hub.connect(OWNER, 'b1', { discover: true })
+    const result = await hub.refreshInventory(OWNER, 'b1')
 
-    expect(result.ok).toBe(false)
-    expect(result.status).toBe('awaiting-host')
-    expect(result.error).toBe('target is required')
-    expect(result.inventoryComplete).toBe(true)
+    expect(result).toEqual(expect.objectContaining({
+      ok: true,
+      kind: 'inventory-refreshed',
+      alias: 'b1',
+      inventoryMutated: true,
+      resetPerformed: false,
+      session: { sessionId: 's1', status: 'awaiting-host' },
+      inventory: { revision: 1, generation: 1, committedAt: 1 },
+      recovery: 'connect',
+    }))
+    expect('screen' in result).toBe(false)
     expect(writes).toEqual(['p', 'p'])
     expect(pageDowns).toBe(2)
-    expect(store.find('b1')?.assets?.map((asset) => asset.ip).sort()).toEqual([
-      '10.0.0.1',
-      '10.0.0.2',
-      '10.0.0.3',
+    expect(store.find('b1')?.assets).toEqual([
+      { name: 'first', ip: '10.0.0.1', provenance: 'discovered' },
+      { name: 'second', ip: '10.0.0.2', provenance: 'discovered' },
+      { name: 'third', ip: '10.0.0.3', provenance: 'discovered' },
     ])
+  })
+
+  it('reuses the refreshed awaiting-host PTY without a second SMS', async () => {
+    let buffer = '请输入短信验证码:'
+    let opens = 0
+    let pageDowns = 0
+    let enters = 0
+    const io: SessionIo = {
+      write(data) {
+        if (data === '123456\n') {
+          buffer += [
+            '\nGateShell',
+            'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+            '  001: first 10.0.0.1:22 ssh root',
+            '  002: second 10.0.0.2:22 ssh root',
+            '2/2, name-asc',
+          ].join('\n')
+        } else if (data === 'p') {
+          pageDowns++
+          buffer += '\u001b[H\u001b[J  002: second 10.0.0.2:22 ssh root\n2/2, name-asc'
+        } else if (data === '\r') {
+          enters++
+          buffer += enters === 1
+            ? '\n  002: second 10.0.0.2:22 ssh root\n2/2, name-asc'
+            : '\nroot@second:~# '
+        }
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const ask = queuedAsk(['123456'])
+    const hub = makeHub(ask, {
+      openIo: async () => { opens++; return io },
+      execTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+
+    const refreshed = await hub.refreshInventory(OWNER, 'b1')
+    const connected = await hub.connect(OWNER, 'b1', { target: '10.0.0.2' })
+
+    expect(refreshed.ok).toBe(true)
+    expect(connected).toEqual(expect.objectContaining({
+      ok: true,
+      sessionId: refreshed.session?.sessionId,
+      status: 'ready',
+      target: 'second',
+    }))
+    expect(ask.smsCalls).toBe(1)
+    expect(opens).toBe(1)
+    expect(pageDowns).toBe(1)
   })
 
   it('rejects conflicting GateShell rows without persisting a partial discovery', async () => {
@@ -398,11 +517,51 @@ describe('SessionHub', () => {
       waitSliceMs: 5,
     })
 
-    const result = await hub.connect(OWNER, 'b1', { discover: true })
+    const result = await hub.refreshInventory(OWNER, 'b1')
 
-    expect(result.inventoryComplete).toBe(false)
+    expect(result).toEqual({
+      ok: false,
+      kind: 'refresh-failed',
+      alias: 'b1',
+      inventoryMutated: false,
+      resetPerformed: false,
+      session: { sessionId: 's1', status: 'awaiting-host' },
+      recovery: 'retry-refresh',
+      errorCode: 'incomplete',
+    })
+    expect('screen' in result).toBe(false)
     expect(pageDowns).toBe(2)
     expect(store.find('b1')?.assets).toBeUndefined()
+  })
+
+  it('returns a typed failure without opening a PTY when refresh generation persistence fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    class FailingStore extends ConfigStore {
+      override beginInventoryRefresh(): never { throw new Error('secret storage path') }
+    }
+    const store = new FailingStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    let opens = 0
+    const hub = makeHub(queuedAsk([]), {
+      store,
+      openIo: async () => { opens++; return scriptedIo() },
+    })
+
+    const result = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(result).toEqual({
+      ok: false,
+      kind: 'refresh-failed',
+      alias: 'b1',
+      inventoryMutated: false,
+      resetPerformed: false,
+      recovery: 'retry-refresh',
+      errorCode: 'persistence-failed',
+    })
+    expect(JSON.stringify(result)).not.toContain('secret storage path')
+    expect(opens).toBe(0)
   })
 
   it('does not send another pager command after leaving the GateShell menu', async () => {
@@ -467,9 +626,10 @@ describe('SessionHub', () => {
     expect(writes).toEqual(['2\n'])
   })
 
-  it('discover login keeps the bastion user so the resource menu can be saved', async () => {
+  it('raw discovery keeps the bastion user without mutating authoritative inventory', async () => {
     const store = tempStore()
-    store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: 'app-test32.1', ip: '10.20.32.1' }], { complete: true })
     store.setDefaultTarget('b1', '10.20.32.1')
     let seenUser = ''
     const hub = makeHub(queuedAsk(['123456']), {
@@ -481,7 +641,8 @@ describe('SessionHub', () => {
     })
     await hub.connect(OWNER, 'b1', { discover: true })
     expect(seenUser).toBe('me')
-    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['app-test32.1', 'test-enapi', 'other'])
+    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['app-test32.1'])
+    expect(store.find('b1')?.inventory?.revision).toBe(1)
   })
 
   it('keeps the session on handshake timeout when the screen is not empty', async () => {
@@ -509,6 +670,32 @@ describe('SessionHub', () => {
     expect(result.status).toBe('ready')
     expect(result.target).toBe('test-enapi')
     expect(ask.smsCalls).toBe(1)
+  })
+
+  it('SMS cancellation returns a secret-free refresh failure and preserves authority', async () => {
+    const store = tempStore()
+    const baseline = store.beginInventoryRefresh('b1')!
+    store.commitInventory(baseline, [{ name: 'kept', ip: '10.0.0.9' }], { complete: true })
+    const hub = makeHub({
+      async sms() { throw new Error('cancelled with 654321') },
+    }, { store })
+
+    const result = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(result).toEqual({
+      ok: false,
+      kind: 'refresh-failed',
+      alias: 'b1',
+      inventoryMutated: false,
+      resetPerformed: false,
+      recovery: 'retry-refresh',
+      errorCode: 'incomplete',
+    })
+    expect(JSON.stringify(result)).not.toContain('654321')
+    expect(store.find('b1')?.assets).toEqual([
+      { name: 'kept', ip: '10.0.0.9', provenance: 'discovered' },
+    ])
+    expect(store.find('b1')?.inventory?.revision).toBe(1)
   })
 
   it('SMS ask throw closes the session and empties the list', async () => {
@@ -711,6 +898,74 @@ describe('SessionHub', () => {
     const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi', agent })
     expect(result.ok).toBe(true)
     expect(seen).toEqual([agent])
+  })
+
+  it('preflights refresh reset without touching ready sessions and resets only the acknowledged alias', async () => {
+    const store = tempStore()
+    const keyPath = store.find('b1')!.keyPath
+    store.upsert({ alias: 'b2', host: 'bastion-two.example', user: 'me', keyPath })
+    let opens = 0
+    let refreshBuffer = '请输入短信验证码:'
+    const refreshIo: SessionIo = {
+      write(data) {
+        if (data === '123456\n') {
+          refreshBuffer += [
+            '\nGateShell',
+            'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+            '  001: first 10.0.0.1:22 ssh root',
+            '1/1, name-asc',
+          ].join('\n')
+        } else if (data === 'p') {
+          refreshBuffer += '\u001b[H\u001b[J  001: first 10.0.0.1:22 ssh root\n1/1, name-asc'
+        }
+      },
+      readSince(offset) { return refreshBuffer.slice(offset) },
+      close() {},
+    }
+    const ask = queuedAsk(['123456', '123456', '123456'])
+    const hub = makeHub(ask, {
+      store,
+      openIo: async () => {
+        opens++
+        return opens === 3 ? refreshIo : scriptedIo()
+      },
+      execTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+    const readyA = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const readyB = await hub.connect(OWNER, 'b2', { target: 'other' })
+
+    const preflight = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(preflight).toEqual({
+      ok: false,
+      kind: 'reset-required',
+      alias: 'b1',
+      inventoryMutated: false,
+      resetPerformed: false,
+      session: { sessionId: readyA.sessionId, status: 'ready' },
+      recovery: 'acknowledge-reset',
+    })
+    expect(ask.smsCalls).toBe(2)
+    expect(opens).toBe(2)
+    expect(store.find('b1')?.inventory).toBeUndefined()
+
+    const refreshed = await hub.refreshInventory(OWNER, 'b1', { reset: true })
+
+    expect(refreshed).toEqual(expect.objectContaining({
+      ok: true,
+      kind: 'inventory-refreshed',
+      resetPerformed: true,
+    }))
+    expect(refreshed.session?.sessionId).not.toBe(readyA.sessionId)
+    expect(hub.list(OWNER)).toContainEqual(expect.objectContaining({
+      alias: 'b2',
+      sessionId: readyB.sessionId,
+      status: 'ready',
+    }))
+    expect(ask.smsCalls).toBe(3)
+    expect(opens).toBe(3)
   })
 
   it('checks the key file exists before reset closes the live session', async () => {

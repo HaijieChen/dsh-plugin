@@ -211,10 +211,16 @@ describe('fake bastion', () => {
     })
     hubs.push(hub)
 
-    const result = await hub.connect(OWNER, 'b1', { discover: true })
+    const result = await hub.refreshInventory(OWNER, 'b1')
 
-    expect(result.inventoryComplete).toBe(true)
-    expect(result.status).toBe('awaiting-host')
+    expect(result).toEqual(expect.objectContaining({
+      ok: true,
+      kind: 'inventory-refreshed',
+      inventoryMutated: true,
+      session: expect.objectContaining({ status: 'awaiting-host' }),
+      recovery: 'connect',
+    }))
+    expect('screen' in result).toBe(false)
     expect(store.find('b1')?.assets?.map((asset) => asset.ip).sort()).toEqual([
       '10.0.0.1',
       '10.0.0.2',

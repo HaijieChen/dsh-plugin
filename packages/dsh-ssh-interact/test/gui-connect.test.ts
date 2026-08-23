@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { GuiConnect } from '../src/gui-connect.ts'
-import type { AskUser, ConnectResult, OwnerId, SessionHub } from '../src/session.ts'
+import type { AskUser, ConnectResult, InventoryRefreshResult, OwnerId, SessionHub } from '../src/session.ts'
 
 function fakeHub() {
   const closed: OwnerId[] = []
@@ -44,6 +44,61 @@ describe('GuiConnect owner isolation', () => {
 
     gui.answer('owner-a', '111111')
     await expect(ownerA).resolves.toMatchObject({ target: '111111' })
+  })
+
+  it('rejects a same-owner inflight alias mismatch without attaching to the first promise', async () => {
+    let resolveFirst!: (result: ConnectResult) => void
+    const first = new Promise<ConnectResult>((resolve) => { resolveFirst = resolve })
+    const hub = {
+      list() { return [] },
+      connect(_ownerId: OwnerId, alias: string) {
+        return alias === 'a' ? first : Promise.resolve({ ok: true, alias, status: 'ready' })
+      },
+      close() { return { ok: true, closed: 0 } },
+    } as unknown as SessionHub
+    const gui = new GuiConnect(hub)
+
+    const pendingA = gui.connect('owner-a', 'a')
+    const resultB = await gui.connect('owner-a', 'b')
+
+    expect(resultB).toEqual({ ok: false, alias: 'b', status: 'closed', error: 'owner busy with alias a' })
+    expect(gui.snapshot('owner-a').alias).toBe('a')
+    resolveFirst({ ok: true, alias: 'a', status: 'ready' })
+    await pendingA
+  })
+
+  it('bridges refresh MFA without exposing it in the typed result', async () => {
+    const hub = {
+      list() { return [] },
+      async refreshInventory(
+        ownerId: OwnerId,
+        alias: string,
+        options?: { ask?: AskUser },
+      ): Promise<InventoryRefreshResult> {
+        await options?.ask?.sms(`Refresh OTP for ${ownerId}:`)
+        return {
+          ok: true,
+          kind: 'inventory-refreshed',
+          alias,
+          inventoryMutated: true,
+          resetPerformed: false,
+          session: { sessionId: 's-refresh', status: 'awaiting-host' },
+          inventory: { revision: 1, generation: 1, committedAt: 1 },
+          recovery: 'connect',
+        }
+      },
+      close() { return { ok: true, closed: 0 } },
+    } as unknown as SessionHub
+    const gui = new GuiConnect(hub)
+
+    const pending = gui.refreshInventory('owner-a', 'b1')
+    expect(gui.snapshot('owner-a').prompt?.detail).toBe('Refresh OTP for owner-a:')
+    gui.answer('owner-a', '123456')
+    const result = await pending
+
+    expect(result.ok).toBe(true)
+    expect('screen' in result).toBe(false)
+    expect(JSON.stringify(result)).not.toContain('123456')
   })
 
   it('aborts a connection that has not reached an MFA prompt yet', async () => {

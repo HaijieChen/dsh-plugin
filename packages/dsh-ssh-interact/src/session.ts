@@ -10,7 +10,7 @@ import {
   type HostMenuRow,
 } from './prompt.ts'
 import { openPtySession } from './pty.ts'
-import { expandHome, type ConfigStore } from './store.ts'
+import { DEFAULT_INVENTORY_TTL_MS, expandHome, type ConfigStore } from './store.ts'
 import { authorizedLoginUsername } from './target.ts'
 import type { BastionAsset, InteractHost, SessionStatus } from './types.ts'
 
@@ -92,7 +92,6 @@ const DEFAULT_EXEC_TIMEOUT_MS = 60_000
 const DEFAULT_MAX_OUTPUT = 2 * 1024 * 1024
 const DEFAULT_WAIT_SLICE_MS = 100
 const DEFAULT_MENU_SETTLE_MS = 500
-const DEFAULT_INVENTORY_TTL_MS = 24 * 60 * 60_000
 const RECENT_BYTES = 4 * 1024
 const RECENT_LINES = 30
 const MAX_SMS_ATTEMPTS = 3

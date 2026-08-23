@@ -1,8 +1,10 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { GuiConnect } from './gui-connect.ts'
-import type { SessionHub } from './session.ts'
-import type { ConfigStore } from './store.ts'
+import { searchResources, type ResourceMatchReason } from './resource-search.ts'
+import type { InventoryRefreshResult, SessionHub } from './session.ts'
+import { DEFAULT_INVENTORY_TTL_MS, type ConfigStore } from './store.ts'
+import type { AssetProvenance } from './types.ts'
 
 const STATUS = ['connecting', 'awaiting-sms', 'awaiting-host', 'ready', 'closed'] as const
 
@@ -35,10 +37,139 @@ function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T)
   return result
 }
 
-export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnect): ToolDefinition[] {
+type AssetSearchStatus =
+  | 'invalid'
+  | 'missing'
+  | 'refresh-required'
+  | 'no-match'
+  | 'unique'
+  | 'ambiguous'
+  | 'reset-required'
+  | 'refresh-failed'
+
+interface AssetSearchCandidate {
+  name: string
+  ip?: string
+  provenance?: AssetProvenance
+  reason: ResourceMatchReason
+}
+
+interface AssetSearchOutput {
+  status: AssetSearchStatus
+  source: 'cache' | 'refreshed'
+  alias: string
+  query: string
+  freshness: 'fresh' | 'stale' | 'unknown'
+  fullMatchCount: number
+  candidates: AssetSearchCandidate[]
+  resolvedTarget?: string
+  inventoryRevision?: number
+  refreshedAt?: number
+  inventoryMutated?: boolean
+  resetPerformed?: boolean
+  sessionId?: string
+  sessionStatus?: 'connecting' | 'awaiting-sms' | 'awaiting-host' | 'ready' | 'closed'
+  recovery?: 'acknowledge-reset' | 'connect' | 'retry-refresh'
+  errorCode?: string
+}
+
+function cachedAssetSearch(
+  store: ConfigStore,
+  alias: string,
+  query: string,
+  ttlMs: number,
+  requestedLimit?: number,
+): AssetSearchOutput {
+  const limit = requestedLimit ?? 20
+  const base = {
+    source: 'cache' as const,
+    alias,
+    query,
+    freshness: 'unknown' as const,
+    fullMatchCount: 0,
+    candidates: [] as AssetSearchCandidate[],
+  }
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return { ...base, status: 'invalid' }
+  if (searchResources([], query, { limit }).state === 'invalid') return { ...base, status: 'invalid' }
+
+  const snapshot = store.inventorySnapshot(alias, ttlMs)
+  if (snapshot.host === undefined) return { ...base, status: 'missing' }
+  const result = searchResources(snapshot.host.assets ?? [], query, {
+    limit,
+    key: (asset) => `${asset.ip ?? ''}\u0000${asset.name}\u0000${asset.index ?? ''}`,
+  })
+  const candidates = result.matches.map(({ candidate, reason }) => {
+    const mapped: AssetSearchCandidate = {
+      name: candidate.name,
+      provenance: candidate.provenance,
+      reason,
+    }
+    if (candidate.ip !== undefined) mapped.ip = candidate.ip
+    return mapped
+  })
+  const common: AssetSearchOutput = {
+    ...base,
+    freshness: snapshot.status.freshness,
+    fullMatchCount: result.fullMatchCount,
+    candidates,
+    ...(snapshot.status.revision === undefined ? {} : { inventoryRevision: snapshot.status.revision }),
+    status: 'invalid',
+  }
+  if (result.state === 'invalid') return common
+  if (snapshot.status.freshness !== 'fresh') return { ...common, status: 'refresh-required' }
+  if (result.state === 'no-match') return { ...common, status: 'no-match' }
+  if (result.state === 'ambiguous') return { ...common, status: 'ambiguous' }
+  return {
+    ...common,
+    status: 'unique',
+    ...(result.resolvedTarget === undefined ? {} : { resolvedTarget: result.resolvedTarget }),
+  }
+}
+
+function withoutResolvedTarget(output: AssetSearchOutput): AssetSearchOutput {
+  const { resolvedTarget: _resolvedTarget, ...safe } = output
+  return safe
+}
+
+function withRefreshResult(
+  cached: AssetSearchOutput,
+  refresh: InventoryRefreshResult,
+): AssetSearchOutput {
+  const safe = withoutResolvedTarget(cached)
+  const live = refresh.session === undefined
+    ? {}
+    : { sessionId: refresh.session.sessionId, sessionStatus: refresh.session.status }
+  if (refresh.kind === 'reset-required') {
+    return {
+      ...safe,
+      status: 'reset-required',
+      inventoryMutated: false,
+      resetPerformed: false,
+      ...live,
+      recovery: refresh.recovery,
+    }
+  }
+  return {
+    ...safe,
+    status: 'refresh-failed',
+    inventoryMutated: false,
+    resetPerformed: refresh.resetPerformed,
+    ...live,
+    recovery: refresh.recovery,
+    errorCode: refresh.errorCode ?? 'internal-error',
+  }
+}
+
+export function createTools(
+  hub: SessionHub,
+  store: ConfigStore,
+  gui?: GuiConnect,
+  options?: { inventoryTtlMs?: number },
+): ToolDefinition[] {
+  const inventoryTtlMs = options?.inventoryTtlMs ?? DEFAULT_INVENTORY_TTL_MS
   const list = defineTool({
     name: 'sshx_list',
-    description: 'List configured bastion hosts (alias, host, user, keyReady). No key material. Use sshx_connect after sshx_add.',
+    description: 'List configured bastion hosts (alias, host, user, keyReady). No key material. Use sshx_search_assets to resolve a resource before sshx_connect.',
     parameters: {},
     output: {
       schema: {
@@ -67,7 +198,21 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
                       name: { type: 'string', required: true },
                       ip: { type: 'string' },
                       index: { type: 'string' },
+                      provenance: {
+                        type: 'string',
+                        enum: ['operator-managed', 'discovered', 'observed', 'legacy-preserved'],
+                      },
                     },
+                  },
+                },
+                inventory: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: {
+                    revision: { type: 'integer', required: true },
+                    refreshGeneration: { type: 'integer', required: true },
+                    committedGeneration: { type: 'integer' },
+                    committedAt: { type: 'integer' },
                   },
                 },
                 createdAt: { type: 'integer', required: true },
@@ -128,23 +273,141 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
     },
     async execute(args) {
       try {
-        const entry = store.upsert(args)
-        return { ok: true, ...store.summarize(entry) }
+        const summary = store.summarize(store.upsert(args))
+        return {
+          ok: true,
+          alias: summary.alias,
+          host: summary.host,
+          port: summary.port,
+          user: summary.user,
+          keyReady: summary.keyReady,
+          defaultTarget: summary.defaultTarget,
+          createdAt: summary.createdAt,
+          updatedAt: summary.updatedAt,
+        }
       } catch (err) {
         return { ok: false, error: errorMessage(err) }
       }
     },
   })
 
+  const search = defineTool({
+    name: 'sshx_search_assets',
+    description: 'Search cached bastion resource machines by alias and non-empty name/IP query. Cache-only by default (no owner, network, or MFA). Set refresh=true only when an explicit authoritative refresh is required; reset=true acknowledges a prior reset-required result.',
+    timeoutMs: 360000,
+    parameters: {
+      alias: { type: 'string', required: true, description: 'Configured bastion alias.' },
+      query: { type: 'string', required: true, description: 'Non-empty resource name or canonical IPv4 query.' },
+      limit: { type: 'integer', description: 'Displayed best-tier candidates, 1..50 (default 20). Does not change uniqueness.' },
+      refresh: { type: 'boolean', description: 'Explicitly refresh the authoritative inventory over SSH/MFA before returning search results.' },
+      reset: { type: 'boolean', description: 'Acknowledge reset-required and replace only this conversation owner’s ready session for the alias.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          status: {
+            type: 'string',
+            enum: ['invalid', 'missing', 'refresh-required', 'no-match', 'unique', 'ambiguous', 'reset-required', 'refresh-failed'],
+            required: true,
+          },
+          source: { type: 'string', enum: ['cache', 'refreshed'], required: true },
+          alias: { type: 'string', required: true },
+          query: { type: 'string', required: true },
+          freshness: { type: 'string', enum: ['fresh', 'stale', 'unknown'], required: true },
+          fullMatchCount: { type: 'integer', required: true },
+          candidates: {
+            type: 'array',
+            required: true,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                name: { type: 'string', required: true },
+                ip: { type: 'string' },
+                provenance: {
+                  type: 'string',
+                  enum: ['operator-managed', 'discovered', 'observed', 'legacy-preserved'],
+                },
+                reason: {
+                  type: 'string',
+                  enum: ['exact-ip', 'exact-name', 'name-prefix', 'name-substring', 'ip-substring'],
+                  required: true,
+                },
+              },
+            },
+          },
+          resolvedTarget: { type: 'string' },
+          inventoryRevision: { type: 'integer' },
+          refreshedAt: { type: 'integer' },
+          inventoryMutated: { type: 'boolean' },
+          resetPerformed: { type: 'boolean' },
+          sessionId: { type: 'string' },
+          sessionStatus: { type: 'string', enum: [...STATUS] },
+          recovery: { type: 'string', enum: ['acknowledge-reset', 'connect', 'retry-refresh'] },
+          errorCode: { type: 'string' },
+        },
+      },
+      render(_args, value) {
+        if (value.status === 'unique') return text(`unique ${value.resolvedTarget ?? value.candidates[0]?.name ?? ''}`)
+        if (value.status === 'ambiguous') return text(`ambiguous ${value.fullMatchCount} best-tier matches`)
+        if (value.status === 'no-match') return text('no matching resource')
+        if (value.status === 'refresh-required') return text(`refresh required (${value.freshness})`)
+        if (value.status === 'reset-required') return text('reset required; call again with refresh=true reset=true')
+        if (value.status === 'missing') return text(`alias not found: ${value.alias}`)
+        if (value.status === 'invalid') return text('invalid resource query or limit')
+        return text(`refresh failed: ${value.errorCode ?? 'internal-error'}`)
+      },
+    },
+    async execute(args, exec) {
+      const cached = cachedAssetSearch(store, args.alias, args.query, inventoryTtlMs, args.limit)
+      if (args.refresh !== true || cached.status === 'invalid' || cached.status === 'missing') return cached
+      const ownerId = exec.agent?.id
+      if (ownerId === undefined || ownerId === '') {
+        return {
+          ...withoutResolvedTarget(cached),
+          status: 'refresh-failed' as const,
+          inventoryMutated: false,
+          resetPerformed: false,
+          recovery: 'retry-refresh' as const,
+          errorCode: 'owner-required',
+        }
+      }
+      const refresh = gui === undefined
+        ? await hub.refreshInventory(ownerId, args.alias, {
+          reset: args.reset,
+          signal: exec.signal,
+          agent: exec.agent,
+        })
+        : await gui.refreshInventory(ownerId, args.alias, {
+          reset: args.reset,
+          signal: exec.signal,
+        })
+      if (!refresh.ok) return withRefreshResult(cached, refresh)
+      const searched = cachedAssetSearch(store, args.alias, args.query, inventoryTtlMs, args.limit)
+      return {
+        ...searched,
+        source: 'refreshed' as const,
+        inventoryMutated: true,
+        resetPerformed: refresh.resetPerformed,
+        sessionId: refresh.session?.sessionId,
+        sessionStatus: refresh.session?.status,
+        recovery: refresh.recovery,
+        inventoryRevision: refresh.inventory?.revision ?? searched.inventoryRevision,
+        refreshedAt: refresh.inventory?.committedAt,
+      }
+    },
+  })
+
   const connect = defineTool({
     name: 'sshx_connect',
-    description: 'Connect through SMS to an Agent-selected target. Resolve deployment hosts from the project pipeline or host group and pass target; missing or unmatched targets return awaiting-host to the Agent. Only SMS prompts the user. Reuses a ready session unless reset is true.',
+    description: 'Connect to an exact Agent-selected resource target, normally resolved by sshx_search_assets. Cached shortcuts are revalidated and otherwise use the live host menu. Only SMS prompts the user; never ask the human to choose a resource. Reuses a ready session unless reset is true.',
     timeoutMs: 360000,
     parameters: {
       alias: { type: 'string', required: true, description: 'Bastion alias from sshx_add / sshx_list.' },
       target: { type: 'string', description: 'Agent-selected host name or IP; resolve deployment targets before connecting.' },
       reset: { type: 'boolean', description: 'Close any ready session and run the two-stage handshake again.' },
-      discover: { type: 'boolean', description: 'Ignore user@IP and open the bastion menu so all resource hosts can be saved.' },
     },
     output: {
       schema: {
@@ -178,14 +441,12 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
           return await gui.connect(ownerId, args.alias, {
             target: args.target,
             reset: args.reset,
-            discover: args.discover,
             signal: exec.signal,
           })
         }
         return await hub.connect(ownerId, args.alias, {
           target: args.target,
           reset: args.reset,
-          discover: args.discover,
           signal: exec.signal,
           agent: exec.agent,
         })
@@ -389,5 +650,5 @@ export function createTools(hub: SessionHub, store: ConfigStore, gui?: GuiConnec
     },
   })
 
-  return [list, add, connect, execTool, send, read, sessions, close]
+  return [list, add, search, connect, execTool, send, read, sessions, close]
 }

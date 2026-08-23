@@ -12,18 +12,28 @@ It lives next to [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/ma
 | --- | --- |
 | `sshx_list` | List configured bastion entries (no key material) |
 | `sshx_add` | Add or update a bastion (`alias`, `host`, `user`, `keyPath`; optional `port`, `passphrase`, `defaultTarget`) |
-| `sshx_connect` | Two-stage handshake: SMS in the owning conversation, then select the Agent-provided `target`. The only tool that prompts the user |
+| `sshx_search_assets` | Canonical resource lookup. Cache-only by default; optionally performs an explicit authoritative refresh and returns structured match/freshness/reset states |
+| `sshx_connect` | Connect to the exact Agent-provided `target`; cached direct-login shortcuts are revalidated and otherwise the live host menu is used |
 | `sshx_exec` | Write one command on a `ready` PTY and read until the next shell prompt |
 | `sshx_send` / `sshx_read` | Raw write / incremental read on the same PTY |
 | `sshx_sessions` / `sshx_close` | List or close live sessions |
 
 Within one conversation, connect reuses a `ready` session for the same alias unless `reset: true`. MFA, locks, and PTYs are isolated across conversations. Idle sessions drop after 30 minutes. There is **no auto-reconnect** (that would send another SMS).
 
+## Resource resolution workflow
+
+1. Call `sshx_search_assets(alias, query)` without `refresh`. This cache-only path needs no Agent owner, network, MFA, or live session.
+2. Follow the structured `status`: refine the query for `ambiguous` / `no-match`; call again with `refresh: true` for `refresh-required`.
+3. If refresh returns `reset-required`, acknowledge it with a second call using `refresh: true, reset: true`. The first call is a no-mutation preflight and the reset only affects that conversation and alias.
+4. Call `sshx_connect(alias, target)` only for `status: unique` with `resolvedTarget`. A successful refresh retains its `awaiting-host` PTY, so this connect does not send a second SMS.
+
+The Agent determines the resource machine; the human handles SMS MFA only and is never asked to choose a host. Exact operator-managed or legacy-preserved assets remain searchable, but cannot authorize a direct-login shortcut and are validated against the live menu. The plugin does not require Yunxiao or any other deployment system; project context or an external deployment source may provide the initial query.
+
 ## Security
 
-- Hosts live in `~/.dsh/dsh-ssh-interact.json` (file `0600`, directory `0700`).
+- Hosts and revisioned resource inventory live in `~/.dsh/dsh-ssh-interact.json` (file `0600`, directory `0700`) and are committed through a unique temporary file plus atomic rename.
 - Optional key `passphrase` is stored in that private file in plaintext (same trust model as `dsh-ssh`).
-- SMS codes stay in memory, are written to the PTY, and never land in the store, tool-arg logs, or `sshx_sessions`.
+- SMS codes stay in memory, are written to the PTY, and never land in the store, search/refresh output, tool-arg logs, or `sshx_sessions`.
 - `sshx_list` only reports whether `keyPath` exists. Private key bytes never go to the model.
 - Remote PTY output is returned verbatim and may contain secrets.
 
@@ -38,20 +48,21 @@ dsh plugin --profile web add link:$(pwd)
 # restart dsh web
 ```
 
-Plugin config: `enabled` (master switch, default true) and `announceToAgent` (inject the tool blurb into the system prompt, default true).
+Plugin config: `enabled` (master switch, default true), `announceToAgent` (inject the tool workflow into the system prompt, default true), and `inventoryTtlMs` (authoritative inventory freshness TTL, default 24 hours; validated range 1 second to 365 days).
 
 ## Manual acceptance
 
 Use key `~/.ssh/aliyun_bastionhost_ed25519` (already on this machine). Add the bastion in the **堡垒机** sidebar (or `sshx_add`) — this plugin does not inherit the `dsh-ssh` host table.
 
-1. Connect **without** `target`: SMS popup → return the host menu to the Agent without selecting an arbitrary row.
-2. Connect with `target=115.227.41.21`: SMS popup → auto-select → `sshx_exec`.
-3. Connect the same alias in two conversations: each conversation gets its own MFA and PTY without cross-owner busy state.
-4. Cancel the SMS popup: only the owning conversation's session disappears.
+1. Search a known host without `refresh`: receive a structured cache status without SMS or a live session.
+2. Search with `refresh: true`: complete SMS MFA, collect the full inventory, then receive a unique/ambiguous/no-match state and an `awaiting-host` handoff.
+3. Call `sshx_connect` with the returned unique `resolvedTarget`: reuse the same PTY with no second SMS, then run `sshx_exec`.
+4. With a ready same-alias PTY, refresh once to observe `reset-required`, then repeat with `reset: true`; verify other aliases and conversations survive.
+5. Cancel an SMS refresh: verify the previous authoritative inventory and freshness remain unchanged.
 
 ## Limits
 
 - Key auth only. The panel is config-only (no connect / terminal). No SFTP, tunnels, or cluster.
 - `exec` is a PTY pseudo-exec: a command that prints a prompt-like line may be cut short.
-- SMS and menu text use common Chinese/English patterns; unmatched text is returned as-is.
+- SMS and menu text use common Chinese/English patterns. Ordinary connect/read paths may return unmatched PTY text; structured search/refresh results never include raw screens.
 - After idle close or process exit you must run the SMS handshake again.

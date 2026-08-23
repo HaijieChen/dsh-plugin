@@ -22,6 +22,21 @@ describe('client OTP wiring', () => {
     expect(form).toContain('liveAnswer(props.sessionId')
     expect(panel).not.toContain('liveConnect')
     expect(panel).not.toContain('doRefresh')
+    expect(panel).not.toContain('sshx_search_assets')
+  })
+
+  test('documents the same search-refresh-unique-connect flow in both languages', () => {
+    const english = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8')
+    const chinese = readFileSync(fileURLToPath(new URL('../README.zh.md', import.meta.url)), 'utf8')
+
+    for (const readme of [english, chinese]) {
+      expect(readme).toContain('sshx_search_assets')
+      expect(readme).toContain('refresh-required')
+      expect(readme).toContain('reset-required')
+      expect(readme).toContain('resolvedTarget')
+    }
+    expect(english).not.toContain('The only tool that prompts the user')
+    expect(chinese).not.toContain('唯一会向用户弹窗的工具')
   })
 
   test('does not render a user-facing resource selector', () => {

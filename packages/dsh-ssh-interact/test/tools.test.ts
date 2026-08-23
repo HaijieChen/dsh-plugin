@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { AskUser, SessionIo } from '../src/session.ts'
 import { SessionHub } from '../src/session.ts'
-import { SSHX_GUIDANCE } from '../src/index.ts'
+import { Config, SSHX_GUIDANCE } from '../src/index.ts'
 import { ConfigStore } from '../src/store.ts'
 import { createTools } from '../src/tools.ts'
 
@@ -78,11 +78,12 @@ describe('createTools', () => {
     return { dir, keyPath, store, hub, tools, byName }
   }
 
-  it('returns tools in list, add, connect, exec, send, read, sessions, close order', () => {
+  it('returns one canonical search tool and hides discovery from connect', () => {
     const { tools, byName } = setup()
     expect(tools.map((tool) => tool.name)).toEqual([
       'sshx_list',
       'sshx_add',
+      'sshx_search_assets',
       'sshx_connect',
       'sshx_exec',
       'sshx_send',
@@ -91,9 +92,201 @@ describe('createTools', () => {
       'sshx_close',
     ])
     expect(byName.sshx_connect?.timeoutMs).toBe(360000)
-    expect(SSHX_GUIDANCE).toContain('云效流水线')
+    expect(Object.keys(byName.sshx_connect?.parameters ?? {})).not.toContain('discover')
+    expect(SSHX_GUIDANCE).toContain('sshx_search_assets')
+    expect(SSHX_GUIDANCE).not.toContain('先查询项目的云效流水线')
     expect(SSHX_GUIDANCE).toContain('不要让用户选择资源机')
+    expect(byName.sshx_search_assets?.description).toContain('cache')
     expect(byName.sshx_connect?.description).toContain('Only SMS')
+    expect(Config({}).inventoryTtlMs).toBe(24 * 60 * 60_000)
+    expect(() => Config({ inventoryTtlMs: 999 })).toThrow()
+    expect(() => Config({ inventoryTtlMs: 366 * 24 * 60 * 60_000 })).toThrow()
+  })
+
+  it('searches fresh cache ownerlessly with exact-tier uniqueness', async () => {
+    const { byName, store, hub } = setup()
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [
+      { name: 'api', ip: '10.0.0.1' },
+      { name: 'api-test', ip: '10.0.0.2' },
+    ], { complete: true })
+
+    const result = await byName.sshx_search_assets!.execute(
+      { alias: 'b1', query: 'API' },
+      ownerlessCtx(),
+    ) as Record<string, unknown>
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'unique',
+      source: 'cache',
+      alias: 'b1',
+      query: 'API',
+      freshness: 'fresh',
+      fullMatchCount: 1,
+      resolvedTarget: '10.0.0.1',
+      candidates: [{ name: 'api', ip: '10.0.0.1', provenance: 'discovered', reason: 'exact-name' }],
+    }))
+    const noMatch = await byName.sshx_search_assets!.execute(
+      { alias: 'b1', query: 'missing-resource' },
+      ownerlessCtx(),
+    ) as Record<string, unknown>
+    expect(noMatch).toEqual(expect.objectContaining({ status: 'no-match', fullMatchCount: 0 }))
+    expect(noMatch).not.toHaveProperty('resolvedTarget')
+    expect(hub.list('owner-a')).toEqual([])
+  })
+
+  it('keeps ambiguity based on the full best tier when candidates are truncated', async () => {
+    const { byName, store } = setup()
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [
+      { name: 'api', ip: '10.0.0.1' },
+      { name: 'api', ip: '10.0.0.2' },
+    ], { complete: true })
+
+    const result = await byName.sshx_search_assets!.execute(
+      { alias: 'b1', query: 'api', limit: 1 },
+      ownerlessCtx(),
+    ) as Record<string, unknown>
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'ambiguous',
+      fullMatchCount: 2,
+      candidates: [expect.objectContaining({ ip: '10.0.0.1' })],
+    }))
+    expect(result).not.toHaveProperty('resolvedTarget')
+  })
+
+  it('returns structured invalid, missing, and refresh-required states without an owner', async () => {
+    const { byName, store } = setup()
+    store.upsert({ alias: 'legacy', host: 'bastion.example', user: 'me' })
+    store.addAsset('legacy', { name: 'legacy-app', ip: '10.0.0.8' })
+    const search = byName.sshx_search_assets!
+
+    const invalid = await search.execute({ alias: 'legacy', query: '999.999.999.999' }, ownerlessCtx()) as Record<string, unknown>
+    const invalidBeforeAlias = await search.execute({ alias: 'missing', query: '   ' }, ownerlessCtx()) as Record<string, unknown>
+    const missing = await search.execute({ alias: 'missing', query: 'app' }, ownerlessCtx()) as Record<string, unknown>
+    const stale = await search.execute({ alias: 'legacy', query: 'legacy-app' }, ownerlessCtx()) as Record<string, unknown>
+
+    expect(invalid).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
+    expect(invalidBeforeAlias).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
+    expect(missing).toEqual(expect.objectContaining({ status: 'missing', fullMatchCount: 0 }))
+    expect(stale).toEqual(expect.objectContaining({
+      status: 'refresh-required',
+      freshness: 'unknown',
+      fullMatchCount: 1,
+    }))
+    expect(stale).not.toHaveProperty('resolvedTarget')
+  })
+
+  it('marks an expired authoritative inventory as refresh-required without network access', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-stale-'))
+    let now = 1
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => now)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: 'api', ip: '10.0.0.1' }], { complete: true })
+    now = 1_001
+    let refreshCalls = 0
+    const hub = {
+      refreshInventory() { refreshCalls++; throw new Error('must not refresh') },
+    } as unknown as SessionHub
+    const search = createTools(hub, store, undefined, { inventoryTtlMs: 1_000 })
+      .find((tool) => tool.name === 'sshx_search_assets')!
+
+    const result = await search.execute({ alias: 'b1', query: 'api' }, ownerlessCtx()) as Record<string, unknown>
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'refresh-required',
+      freshness: 'stale',
+      fullMatchCount: 1,
+    }))
+    expect(result).not.toHaveProperty('resolvedTarget')
+    expect(refreshCalls).toBe(0)
+  })
+
+  it('requires an owner before refresh and preflights a ready alias without reset', async () => {
+    const { byName, store, hub } = setup(['123456'])
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const search = byName.sshx_search_assets!
+
+    const ownerless = await search.execute(
+      { alias: 'b1', query: 'app', refresh: true },
+      ownerlessCtx(),
+    ) as Record<string, unknown>
+    expect(ownerless).toEqual(expect.objectContaining({
+      status: 'refresh-failed',
+      errorCode: 'owner-required',
+    }))
+    expect(hub.list('owner-a')).toEqual([])
+
+    const ready = await byName.sshx_connect!.execute(
+      { alias: 'b1', target: 'test-enapi' },
+      runCtx(),
+    ) as { sessionId?: string }
+    const preflight = await search.execute(
+      { alias: 'b1', query: 'app', refresh: true },
+      runCtx(),
+    ) as Record<string, unknown>
+
+    expect(preflight).toEqual(expect.objectContaining({
+      status: 'reset-required',
+      inventoryMutated: false,
+      resetPerformed: false,
+      sessionId: ready.sessionId,
+      sessionStatus: 'ready',
+      recovery: 'acknowledge-reset',
+    }))
+    expect(hub.list('owner-a')).toContainEqual(expect.objectContaining({ sessionId: ready.sessionId }))
+  })
+
+  it('reruns the same query after a successful refresh and returns the PTY handoff', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-refresh-'))
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const hub = {
+      async refreshInventory(_ownerId: string, alias: string) {
+        const token = store.beginInventoryRefresh(alias)!
+        const committed = store.commitInventory(token, [{ name: 'api', ip: '10.0.0.1' }], { complete: true })
+        if (!committed.ok) throw new Error(committed.reason)
+        return {
+          ok: true as const,
+          kind: 'inventory-refreshed' as const,
+          alias,
+          inventoryMutated: true,
+          resetPerformed: false,
+          session: { sessionId: 's-refresh', status: 'awaiting-host' as const },
+          inventory: {
+            revision: committed.revision,
+            generation: committed.generation,
+            committedAt: committed.committedAt,
+          },
+          recovery: 'connect' as const,
+        }
+      },
+    } as unknown as SessionHub
+    const search = createTools(hub, store).find((tool) => tool.name === 'sshx_search_assets')!
+
+    const result = await search.execute(
+      { alias: 'b1', query: 'api', refresh: true },
+      runCtx(),
+    ) as Record<string, unknown>
+
+    expect(result).toEqual(expect.objectContaining({
+      status: 'unique',
+      source: 'refreshed',
+      freshness: 'fresh',
+      resolvedTarget: '10.0.0.1',
+      inventoryMutated: true,
+      resetPerformed: false,
+      sessionId: 's-refresh',
+      sessionStatus: 'awaiting-host',
+      recovery: 'connect',
+      inventoryRevision: 1,
+      refreshedAt: 1,
+    }))
+    expect(result).not.toHaveProperty('screen')
   })
 
   it('sshx_add then sshx_list shows alias and keyReady', async () => {

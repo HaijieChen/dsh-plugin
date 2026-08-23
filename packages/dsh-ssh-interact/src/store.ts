@@ -22,6 +22,7 @@ import type {
 const ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 const DEFAULT_PORT = 60022
 const DEFAULT_PATH = '~/.dsh/dsh-ssh-interact.json'
+export const DEFAULT_INVENTORY_TTL_MS = 24 * 60 * 60_000
 const MAX_INVENTORY_TTL_MS = 365 * 24 * 60 * 60_000
 const PROVENANCE = new Set<AssetProvenance>([
   'operator-managed',

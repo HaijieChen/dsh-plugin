@@ -4,7 +4,9 @@ import {
   detectShellPrompt,
   matchHostTarget,
   nonEmptyLineCount,
+  parseGateShellMenuPage,
   parseHostMenu,
+  type GateShellMenuRow,
   type HostMenuRow,
 } from './prompt.ts'
 import { openPtySession } from './pty.ts'
@@ -45,6 +47,7 @@ export interface ConnectResult {
   status: SessionStatus
   error?: string
   screen?: string
+  inventoryComplete?: boolean
 }
 
 export interface ExecResult {
@@ -78,6 +81,8 @@ const DEFAULT_MENU_SETTLE_MS = 500
 const RECENT_BYTES = 4 * 1024
 const RECENT_LINES = 30
 const MAX_SMS_ATTEMPTS = 3
+const MAX_DISCOVERY_PAGES = 512
+const MAX_DISCOVERY_BYTES = 4 * 1024 * 1024
 
 export class SessionHub {
   private readonly store: ConfigStore
@@ -424,7 +429,10 @@ export class SessionHub {
         const menuScreen = settled.screen
         const menuEnd = consumed + menuScreen.length
         const rows = settled.rows
-        if (rows.length > 0) {
+        const incompleteGateShellDiscovery = needle === undefined
+          && isGateShellMenu(menuScreen)
+          && !settled.inventoryComplete
+        if (rows.length > 0 && !incompleteGateShellDiscovery) {
           this.store.saveAssets(session.alias, rows.map((row) => {
             const asset = { name: row.name, index: row.index }
             return row.ip === undefined ? asset : { ...asset, ip: row.ip }
@@ -446,6 +454,7 @@ export class SessionHub {
             status: 'awaiting-host',
             error: menuError,
             screen: menuScreen,
+            inventoryComplete: settled.inventoryComplete,
           }
         }
         const hit = settled.hits[0]!
@@ -480,16 +489,21 @@ export class SessionHub {
     consumed: number,
     target?: string,
     signal?: AbortSignal,
-  ): Promise<{ screen: string; rows: HostMenuRow[]; hits: HostMenuRow[] }> {
+  ): Promise<{ screen: string; rows: HostMenuRow[]; hits: HostMenuRow[]; inventoryComplete: boolean }> {
+    const initialScreen = session.io.readSince(consumed)
+    if (target === undefined && isGateShellMenu(initialScreen)) {
+      return this.collectGateShellInventory(session, consumed, signal)
+    }
+
     const deadline = Date.now() + this.execTimeoutMs
-    let screen = session.io.readSince(consumed)
+    let screen = initialScreen
     let rows = parseHostMenu(screen)
     let hits = target === undefined ? [] : matchHostTarget(rows, target)
     let lastLength = screen.length
     let stableSince = Date.now()
     while (Date.now() < deadline) {
       if (signal?.aborted) throw abortError(signal)
-      if (hits.length === 1) return { screen, rows, hits }
+      if (hits.length === 1) return { screen, rows, hits, inventoryComplete: false }
       const now = Date.now()
       const next = session.io.readSince(consumed)
       if (next.length !== lastLength) {
@@ -499,11 +513,89 @@ export class SessionHub {
         rows = parseHostMenu(screen)
         hits = target === undefined ? [] : matchHostTarget(rows, target)
       } else if (next.trim() !== '' && now - stableSince >= this.menuSettleMs) {
-        return { screen, rows, hits }
+        return { screen, rows, hits, inventoryComplete: false }
       }
       await sleep(this.waitSliceMs, signal)
     }
-    return { screen, rows, hits }
+    return { screen, rows, hits, inventoryComplete: false }
+  }
+
+  private async collectGateShellInventory(
+    session: SessionRecord,
+    consumed: number,
+    signal?: AbortSignal,
+  ): Promise<{ screen: string; rows: HostMenuRow[]; hits: HostMenuRow[]; inventoryComplete: boolean }> {
+    const deadline = Date.now() + this.execTimeoutMs
+    const coverage = new Map<number, GateShellMenuRow>()
+    let expectedTotal: number | undefined
+    let expectedSort: string | undefined
+    let screen = session.io.readSince(consumed)
+    let lastLength = screen.length
+    let stableSince = Date.now()
+    let processedLength = -1
+    let pageWrites = 0
+    let awaiting: { coverageSize: number; screenLength: number; challenge: boolean } | undefined
+
+    const result = (inventoryComplete: boolean) => ({
+      screen,
+      rows: parseHostMenu(screen),
+      hits: [] as HostMenuRow[],
+      inventoryComplete,
+    })
+
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw abortError(signal)
+      screen = session.io.readSince(consumed)
+      if (Buffer.byteLength(screen) > MAX_DISCOVERY_BYTES) return result(false)
+
+      const now = Date.now()
+      if (screen.length !== lastLength) {
+        lastLength = screen.length
+        stableSince = now
+      } else if (
+        screen.trim() !== ''
+        && screen.length !== processedLength
+        && now - stableSince >= this.menuSettleMs
+      ) {
+        processedLength = screen.length
+        const page = parseGateShellMenuPage(screen)
+        if (!page.recognized || page.status === undefined) return result(false)
+        if (expectedTotal === undefined) {
+          expectedTotal = page.status.total
+          expectedSort = page.status.sort
+        } else if (page.status.total !== expectedTotal || page.status.sort !== expectedSort) {
+          return result(false)
+        }
+
+        for (const row of page.rows) {
+          if (row.index > expectedTotal) return result(false)
+          const previous = coverage.get(row.index)
+          if (previous !== undefined && previous.fingerprint !== row.fingerprint) return result(false)
+          coverage.set(row.index, row)
+        }
+
+        if (awaiting !== undefined) {
+          if (screen.length <= awaiting.screenLength) return result(false)
+          if (coverage.size === awaiting.coverageSize) {
+            return result(awaiting.challenge && hasFullCoverage(coverage, expectedTotal))
+          }
+          if (awaiting.challenge) return result(false)
+          awaiting = undefined
+        }
+
+        const complete = hasFullCoverage(coverage, expectedTotal)
+        if (pageWrites >= MAX_DISCOVERY_PAGES) return result(false)
+        awaiting = {
+          coverageSize: coverage.size,
+          screenLength: screen.length,
+          challenge: complete,
+        }
+        session.io.write('p')
+        pageWrites++
+      }
+      await sleep(this.waitSliceMs, signal)
+    }
+    return result(false)
   }
 
   private async waitForPrompt(
@@ -659,6 +751,14 @@ function fail(alias: string, error: string, sessionId?: string): ConnectResult {
   const result: ConnectResult = { ok: false, alias, status: 'closed', error }
   if (sessionId !== undefined) result.sessionId = sessionId
   return result
+}
+
+function hasFullCoverage(rows: Map<number, GateShellMenuRow>, total: number): boolean {
+  if (rows.size !== total) return false
+  for (let index = 1; index <= total; index++) {
+    if (!rows.has(index)) return false
+  }
+  return true
 }
 
 function isGateShellMenu(screen: string): boolean {

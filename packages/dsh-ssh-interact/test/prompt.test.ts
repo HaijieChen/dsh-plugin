@@ -4,6 +4,7 @@ import {
   detectShellPrompt,
   looksLikeSmsError,
   matchHostTarget,
+  parseGateShellMenuPage,
   parseHostMenu,
 } from '../src/prompt.ts'
 
@@ -96,6 +97,46 @@ describe('parseHostMenu', () => {
 
   it('ignores log-level and path-like numbered lines', () => {
     expect(parseHostMenu('235. Security\n1. Critical\n103. Important\n2651332. /usr/lib/jvm/java')).toEqual([])
+  })
+})
+
+describe('parseGateShellMenuPage', () => {
+  it('parses bounded progress and complete row fingerprints', () => {
+    const screen = [
+      'GateShell',
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  024: launch-app-test32.1  10.20.32.1:22  ssh  root  games  app-test32.1',
+      '  025: launch-app-test32.1  10.20.32.1:22  ssh  sdm   games  app-test32.1',
+      '26/41, name-asc',
+    ].join('\n')
+
+    expect(parseGateShellMenuPage(screen)).toEqual({
+      recognized: true,
+      status: { selected: 26, total: 41, sort: 'name-asc' },
+      rows: [
+        expect.objectContaining({ index: 24, menuIndex: '024', name: 'launch-app-test32.1', ip: '10.20.32.1' }),
+        expect.objectContaining({ index: 25, menuIndex: '025', name: 'launch-app-test32.1', ip: '10.20.32.1' }),
+      ],
+    })
+    const rows = parseGateShellMenuPage(screen).rows
+    expect(rows[0]?.fingerprint).not.toBe(rows[1]?.fingerprint)
+  })
+
+  it('parses only the current viewport after an ANSI clear-screen redraw', () => {
+    const screen = [
+      'GateShell\n  001: first  10.0.0.1:22  ssh  root\n2/3, name-asc',
+      '\u001b[H\u001b[J',
+      '  002: second  10.0.0.2:22  ssh  root',
+      '  003: third   10.0.0.3:22  ssh  root',
+      '2/3, name-asc',
+    ].join('\n')
+
+    expect(parseGateShellMenuPage(screen).rows.map((row) => row.index)).toEqual([2, 3])
+  })
+
+  it('rejects non-canonical or over-limit progress', () => {
+    expect(parseGateShellMenuPage('GateShell\n  001: host 10.0.0.1:22 ssh root\n01/41, name-asc').recognized).toBe(false)
+    expect(parseGateShellMenuPage('GateShell\n  001: host 10.0.0.1:22 ssh root\n1/10001, name-asc').recognized).toBe(false)
   })
 })
 

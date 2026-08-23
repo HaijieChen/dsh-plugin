@@ -321,6 +321,122 @@ describe('SessionHub', () => {
     expect(result.target).toContain('app-test32.1')
   })
 
+  it('collects every GateShell page and challenges final convergence for discovery', async () => {
+    const writes: string[] = []
+    let pageDowns = 0
+    let buffer = [
+      'GateShell',
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  001: first  10.0.0.1:22  ssh  root',
+      '  002: second 10.0.0.2:22  ssh  root',
+      '3/3, name-asc',
+    ].join('\n')
+    const finalPage = [
+      '\u001b[H\u001b[J',
+      '  003: third 10.0.0.3:22 ssh root',
+      '3/3, name-asc',
+    ].join('\n')
+    const io: SessionIo = {
+      write(data) {
+        writes.push(data)
+        if (data !== 'p') return
+        pageDowns++
+        buffer += finalPage
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const store = tempStore()
+    const hub = makeHub(queuedAsk([]), {
+      store,
+      openIo: async () => io,
+      execTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.connect(OWNER, 'b1', { discover: true })
+
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result.error).toBe('target is required')
+    expect(result.inventoryComplete).toBe(true)
+    expect(writes).toEqual(['p', 'p'])
+    expect(pageDowns).toBe(2)
+    expect(store.find('b1')?.assets?.map((asset) => asset.ip).sort()).toEqual([
+      '10.0.0.1',
+      '10.0.0.2',
+      '10.0.0.3',
+    ])
+  })
+
+  it('rejects conflicting GateShell rows without persisting a partial discovery', async () => {
+    let pageDowns = 0
+    let buffer = [
+      'GateShell',
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  001: first 10.0.0.1:22 ssh root',
+      '2/2, name-asc',
+    ].join('\n')
+    const io: SessionIo = {
+      write(data) {
+        if (data !== 'p') return
+        pageDowns++
+        buffer += pageDowns === 1
+          ? '\u001b[H\u001b[J  002: second 10.0.0.2:22 ssh root\n2/2, name-asc'
+          : '\u001b[H\u001b[J  002: changed 10.0.0.9:22 ssh root\n2/2, name-asc'
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const store = tempStore()
+    const hub = makeHub(queuedAsk([]), {
+      store,
+      openIo: async () => io,
+      execTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.connect(OWNER, 'b1', { discover: true })
+
+    expect(result.inventoryComplete).toBe(false)
+    expect(pageDowns).toBe(2)
+    expect(store.find('b1')?.assets).toBeUndefined()
+  })
+
+  it('does not send another pager command after leaving the GateShell menu', async () => {
+    const writes: string[] = []
+    let buffer = [
+      'GateShell',
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  001: first 10.0.0.1:22 ssh root',
+      '2/2, name-asc',
+    ].join('\n')
+    const io: SessionIo = {
+      write(data) {
+        writes.push(data)
+        if (data === 'p') buffer += '\u001b[H\u001b[Jroot@host:~# '
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const store = tempStore()
+    const hub = makeHub(queuedAsk([]), {
+      store,
+      openIo: async () => io,
+      execTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.connect(OWNER, 'b1', { discover: true })
+
+    expect(result.inventoryComplete).toBe(false)
+    expect(writes).toEqual(['p'])
+    expect(store.find('b1')?.assets).toBeUndefined()
+  })
+
   it('keeps an unmatched target for the agent without selecting a row', async () => {
     const writes: string[] = []
     const ask = queuedAsk([])

@@ -4,6 +4,28 @@ export interface HostMenuRow {
   ip?: string
 }
 
+export interface GateShellMenuStatus {
+  selected: number
+  total: number
+  sort: string
+}
+
+export interface GateShellMenuRow {
+  index: number
+  menuIndex: string
+  name: string
+  ip: string
+  fingerprint: string
+}
+
+export interface GateShellMenuPage {
+  recognized: boolean
+  status?: GateShellMenuStatus
+  rows: GateShellMenuRow[]
+}
+
+export const MAX_DISCOVERY_ROWS = 10_000
+
 export type PromptKind = 'sms' | 'sms-retry' | 'menu' | 'shell' | 'unknown'
 
 const SMS_RE = /验证码|verification code|\bsms\b|\botp\b|动态口令|短信口令|passcode|mfa/i
@@ -13,6 +35,9 @@ const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
 const ANSI_ROW_RE = /\x1b\[[0-9;]*(?:B|H|f)/g
 const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/
 const MENU_LINE_RE = /^\s*\[?\s*(\d+)\s*\]?[.):、]?\s+(\S+)(?:\s+\(?(\d{1,3}(?:\.\d{1,3}){3})\)?)?/
+const GATESHELL_ROW_RE = /^\s*(\d+)\s*:\s+(\S+)\s+(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\s+.*)?$/
+const GATESHELL_STATUS_RE = /(?:^|\n)([1-9]\d*)\/([1-9]\d*),\s*([a-z]+-(?:asc|desc))(?=\s|$)/i
+const CLEAR_SCREEN_RE = /\x1b\[[0-9;]*J/g
 const DIGITS_RE = /^\d+$/
 
 export function looksLikeSmsError(text: string): boolean {
@@ -27,6 +52,48 @@ function isPlausibleHostName(name: string): boolean {
 
 function normalizeTerminalText(text: string): string {
   return text.replace(ANSI_ROW_RE, '\n').replace(ANSI_RE, '')
+}
+
+function latestTerminalFrame(text: string): string {
+  let offset = 0
+  for (const match of text.matchAll(CLEAR_SCREEN_RE)) {
+    offset = (match.index ?? 0) + match[0].length
+  }
+  return normalizeTerminalText(text.slice(offset))
+}
+
+export function parseGateShellMenuPage(text: string): GateShellMenuPage {
+  const frame = latestTerminalFrame(text)
+  const rows: GateShellMenuRow[] = []
+  for (const line of frame.split(/\r?\n/)) {
+    const match = GATESHELL_ROW_RE.exec(line)
+    if (!match) continue
+    const menuIndex = match[1]!
+    const index = Number(menuIndex)
+    if (!Number.isSafeInteger(index) || index <= 0 || index > MAX_DISCOVERY_ROWS) continue
+    rows.push({
+      index,
+      menuIndex,
+      name: match[2]!,
+      ip: match[3]!,
+      fingerprint: line.trim().replace(/\s+/g, ' '),
+    })
+  }
+
+  const statusMatch = GATESHELL_STATUS_RE.exec(frame)
+  if (!statusMatch) return { recognized: false, rows }
+  const selected = Number(statusMatch[1])
+  const total = Number(statusMatch[2])
+  const sort = statusMatch[3]!.toLowerCase()
+  if (
+    !Number.isSafeInteger(selected)
+    || !Number.isSafeInteger(total)
+    || selected > total
+    || total > MAX_DISCOVERY_ROWS
+  ) return { recognized: false, rows }
+  const framing = /GateShell|Jump:\s*Use\s+":\{number\}/i.test(normalizeTerminalText(text))
+  if (!framing || rows.length === 0 || detectShellPrompt(frame)) return { recognized: false, rows }
+  return { recognized: true, status: { selected, total, sort }, rows }
 }
 
 export function parseHostMenu(text: string): HostMenuRow[] {

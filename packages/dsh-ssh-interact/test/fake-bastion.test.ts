@@ -21,6 +21,18 @@ u3jDCI7rh26bFXZrUiApAAAAB3Rlc3RpbmcBAgMEBQY=
 `
 
 const MENU = '[1] test-enapi  115.227.41.21\n[2] other  10.0.0.2\n请选择主机:'
+const PAGED_MENU_FIRST = [
+  'GateShell',
+  'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+  '  001: first  10.0.0.1:22  ssh  root',
+  '  002: second 10.0.0.2:22  ssh  root',
+  '3/3, name-asc',
+].join('\n')
+const PAGED_MENU_LAST = [
+  '\u001b[H\u001b[J',
+  '  003: third 10.0.0.3:22 ssh root',
+  '3/3, name-asc',
+].join('\n')
 
 function queuedAsk(sms: string[]): AskUser & { smsCalls: number } {
   const smsQueue = [...sms]
@@ -45,7 +57,7 @@ function writeClientKey(): string {
 }
 
 function startFakeBastion(
-  mode: 'pty-sms' | 'keyboard-sms' | 'keyboard-password' | 'close-before-ready',
+  mode: 'pty-sms' | 'keyboard-sms' | 'keyboard-password' | 'close-before-ready' | 'paged-menu',
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const server = new Server({ hostKeys: [HOST_KEY] }, (client) => {
     client.on('authentication', (ctx) => {
@@ -89,11 +101,19 @@ function startFakeBastion(
         session.on('shell', (acceptShell) => {
           const stream = acceptShell()
           let incoming = ''
+          let pageDowns = 0
           let phase: 'sms' | 'menu' | 'shell' = mode === 'pty-sms' ? 'sms' : 'menu'
           if (mode === 'pty-sms') stream.write('请输入短信验证码:')
+          else if (mode === 'paged-menu') stream.write(PAGED_MENU_FIRST)
           else stream.write(MENU)
           stream.on('data', (chunk: Buffer | string) => {
             incoming += chunk.toString()
+            if (mode === 'paged-menu' && incoming.includes('p')) {
+              pageDowns++
+              incoming = ''
+              stream.write(PAGED_MENU_LAST)
+              return
+            }
             if (phase === 'sms' && /123456[\r\n]/.test(incoming)) {
               incoming = ''
               phase = 'menu'
@@ -169,6 +189,38 @@ describe('fake bastion', () => {
     expect(result.ok).toBe(true)
     expect(result.stdout).toContain('root')
   }, 20_000)
+
+  it('collects a paged GateShell inventory over a real PTY', async () => {
+    const bastion = await startFakeBastion('paged-menu')
+    closers.push(bastion.close)
+    const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'sshx-cfg-')), 'cfg.json'), () => 1)
+    store.upsert({
+      alias: 'b1',
+      host: '127.0.0.1',
+      port: bastion.port,
+      user: 'me',
+      keyPath: writeClientKey(),
+    })
+    const hub = new SessionHub({
+      store,
+      ask: queuedAsk([]),
+      openIo: (host) => openPtySession(host),
+      waitSliceMs: 20,
+      menuSettleMs: 40,
+      execTimeoutMs: 2_000,
+    })
+    hubs.push(hub)
+
+    const result = await hub.connect(OWNER, 'b1', { discover: true })
+
+    expect(result.inventoryComplete).toBe(true)
+    expect(result.status).toBe('awaiting-host')
+    expect(store.find('b1')?.assets?.map((asset) => asset.ip).sort()).toEqual([
+      '10.0.0.1',
+      '10.0.0.2',
+      '10.0.0.3',
+    ])
+  }, 10_000)
 
   it('keyboard-interactive SMS uses the same ask.sms as PTY text', async () => {
     const bastion = await startFakeBastion('keyboard-sms')

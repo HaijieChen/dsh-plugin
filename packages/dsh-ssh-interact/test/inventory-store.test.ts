@@ -1,0 +1,184 @@
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import { ConfigStore } from '../src/store.ts'
+
+function fixture(now = 1_000) {
+  const dir = mkdtempSync(join(tmpdir(), 'sshx-inventory-'))
+  const path = join(dir, 'config.json')
+  let clock = now
+  const store = new ConfigStore(path, () => clock)
+  return {
+    dir,
+    path,
+    store,
+    setNow(value: number) { clock = value },
+  }
+}
+
+describe('transactional inventory store', () => {
+  it('migrates untagged legacy assets conservatively and reports unknown freshness', () => {
+    const { path, store } = fixture()
+    writeFileSync(path, JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1', host: 'bastion.example', port: 60022, user: 'me',
+        createdAt: 1, updatedAt: 1,
+        assets: [{ name: 'legacy', ip: '10.0.0.1', index: '7' }],
+      }],
+    }))
+
+    const host = store.find('b1')
+    expect(host?.assets).toEqual([
+      { name: 'legacy', ip: '10.0.0.1', index: '7', provenance: 'legacy-preserved' },
+    ])
+    expect(host?.incarnation).toBe('legacy:b1:1')
+    expect(host?.configRevision).toBe(1)
+    expect(store.inventoryStatus('b1', 24 * 60 * 60_000).freshness).toBe('unknown')
+  })
+
+  it('distinguishes operator-managed, observed, and discovered rows', () => {
+    const { store } = fixture()
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    store.addAsset('b1', { name: 'manual', ip: '10.0.0.1' })
+    store.saveAssets('b1', [{ name: 'observed', ip: '10.0.0.2', index: '2' }])
+    const token = store.beginInventoryRefresh('b1')!
+
+    const committed = store.commitInventory(token, [
+      { name: 'discovered', ip: '10.0.0.3', index: '3' },
+    ], { complete: true })
+
+    expect(committed).toEqual(expect.objectContaining({ ok: true, revision: 1, generation: token.generation }))
+    expect(store.find('b1')?.assets).toEqual([
+      { name: 'manual', ip: '10.0.0.1', provenance: 'operator-managed' },
+      { name: 'discovered', ip: '10.0.0.3', provenance: 'discovered' },
+    ])
+  })
+
+  it('does not guess ambiguous name-only manual enrichment or demote discovered rows', () => {
+    const { store } = fixture()
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    store.addAsset('b1', { name: 'app' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [
+      { name: 'app', ip: '10.0.0.1' },
+      { name: 'app', ip: '10.0.0.2' },
+    ], { complete: true })
+
+    expect(store.find('b1')?.assets).toEqual([
+      { name: 'app', provenance: 'operator-managed' },
+      { name: 'app', ip: '10.0.0.1', provenance: 'discovered' },
+      { name: 'app', ip: '10.0.0.2', provenance: 'discovered' },
+    ])
+
+    store.saveAssets('b1', [{ name: 'renamed-observation', ip: '10.0.0.1' }])
+    expect(store.find('b1')?.assets?.find((asset) => asset.ip === '10.0.0.1')?.provenance).toBe('discovered')
+  })
+
+  it('uses exact TTL boundaries and fails closed for future metadata', () => {
+    const fx = fixture(1_000)
+    fx.store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const token = fx.store.beginInventoryRefresh('b1')!
+    fx.store.commitInventory(token, [{ name: 'app', ip: '10.0.0.1' }], { complete: true })
+
+    expect(fx.store.inventoryStatus('b1', 1_000).freshness).toBe('fresh')
+    fx.setNow(2_000)
+    expect(fx.store.inventoryStatus('b1', 1_000).freshness).toBe('stale')
+    fx.setNow(999)
+    expect(fx.store.inventoryStatus('b1', 1_000).freshness).toBe('unknown')
+    expect(fx.store.inventoryStatus('b1', 0).freshness).toBe('unknown')
+  })
+
+  it('rejects incomplete, empty, stale-generation, and changed-host commits without replacement', () => {
+    const { path, store } = fixture()
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    store.addAsset('b1', { name: 'manual', ip: '10.0.0.1' })
+
+    const incomplete = store.beginInventoryRefresh('b1')!
+    const afterBegin = readFileSync(path, 'utf8')
+    expect(store.commitInventory(incomplete, [{ name: 'partial', ip: '10.0.0.2' }], { complete: false }))
+      .toEqual({ ok: false, reason: 'incomplete' })
+    expect(readFileSync(path, 'utf8')).toBe(afterBegin)
+
+    const empty = store.beginInventoryRefresh('b1')!
+    expect(store.commitInventory(empty, [], { complete: true })).toEqual({ ok: false, reason: 'empty' })
+    expect(store.commitInventory(empty, [{ name: '   ' }], { complete: true }))
+      .toEqual({ ok: false, reason: 'empty' })
+
+    const older = store.beginInventoryRefresh('b1')!
+    const newer = store.beginInventoryRefresh('b1')!
+    expect(store.commitInventory(newer, [{ name: 'new', ip: '10.0.0.3' }], { complete: true }).ok).toBe(true)
+    expect(store.commitInventory(older, [{ name: 'old', ip: '10.0.0.4' }], { complete: true }))
+      .toEqual({ ok: false, reason: 'stale-generation' })
+
+    const changed = store.beginInventoryRefresh('b1')!
+    store.upsert({ alias: 'b1', host: 'changed.example', user: 'me' })
+    expect(store.commitInventory(changed, [{ name: 'wrong', ip: '10.0.0.5' }], { complete: true }))
+      .toEqual({ ok: false, reason: 'config-changed' })
+    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['manual', 'new'])
+  })
+
+  it('rejects an alias incarnation after delete and recreate', () => {
+    const { store } = fixture()
+    store.upsert({ alias: 'b1', host: 'one.example', user: 'me' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.remove('b1')
+    store.upsert({ alias: 'b1', host: 'two.example', user: 'me' })
+
+    expect(store.commitInventory(token, [{ name: 'old', ip: '10.0.0.1' }], { complete: true }))
+      .toEqual({ ok: false, reason: 'alias-recreated' })
+  })
+
+  it('rereads at commit time to preserve manual and unrelated-alias writes', () => {
+    const fx = fixture()
+    const otherWriter = new ConfigStore(fx.path, () => 1_500)
+    fx.store.upsert({ alias: 'b1', host: 'one.example', user: 'me' })
+    const token = fx.store.beginInventoryRefresh('b1')!
+    otherWriter.addAsset('b1', { name: 'manual-during-refresh', ip: '10.0.0.9' })
+    otherWriter.upsert({ alias: 'b2', host: 'two.example', user: 'me' })
+
+    expect(fx.store.commitInventory(token, [{ name: 'fresh', ip: '10.0.0.2' }], { complete: true }).ok).toBe(true)
+    expect(fx.store.find('b1')?.assets?.map((asset) => asset.name)).toEqual([
+      'manual-during-refresh',
+      'fresh',
+    ])
+    expect(fx.store.find('b2')?.host).toBe('two.example')
+    expect(readdirSync(fx.dir).filter((name) => name.includes('.tmp'))).toEqual([])
+  })
+
+  it('keeps the authoritative file unchanged and cleans temp files when rename fails', () => {
+    const fx = fixture()
+    fx.store.upsert({ alias: 'b1', host: 'one.example', user: 'me' })
+    const token = fx.store.beginInventoryRefresh('b1')!
+    const before = readFileSync(fx.path, 'utf8')
+    const failing = new ConfigStore(fx.path, () => 1_500, {
+      rename() { throw new Error('rename failed') },
+    })
+
+    expect(() => failing.commitInventory(
+      token,
+      [{ name: 'fresh', ip: '10.0.0.2' }],
+      { complete: true },
+    )).toThrow('rename failed')
+    expect(readFileSync(fx.path, 'utf8')).toBe(before)
+    expect(readdirSync(fx.dir).filter((name) => name.includes('.tmp'))).toEqual([])
+  })
+
+  it('treats downgrade-stripped metadata as legacy and stale after re-upgrade', () => {
+    const fx = fixture()
+    fx.store.upsert({ alias: 'b1', host: 'one.example', user: 'me' })
+    const token = fx.store.beginInventoryRefresh('b1')!
+    fx.store.commitInventory(token, [{ name: 'fresh', ip: '10.0.0.2' }], { complete: true })
+
+    const raw = JSON.parse(readFileSync(fx.path, 'utf8')) as {
+      hosts: Array<Record<string, unknown> & { assets?: Array<Record<string, unknown>> }>
+    }
+    delete raw.hosts[0]!.inventory
+    raw.hosts[0]!.assets?.forEach((asset) => { delete asset.provenance })
+    writeFileSync(fx.path, `${JSON.stringify(raw, null, 2)}\n`)
+
+    expect(fx.store.inventoryStatus('b1', 60_000).freshness).toBe('unknown')
+    expect(fx.store.find('b1')?.assets?.[0]?.provenance).toBe('legacy-preserved')
+  })
+})

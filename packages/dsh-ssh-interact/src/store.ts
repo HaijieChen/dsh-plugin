@@ -1,11 +1,61 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname } from 'node:path'
-import type { BastionAsset, InteractFile, InteractHost } from './types.ts'
+import { normalizeIpv4 } from './resource-search.ts'
+import type {
+  AssetProvenance,
+  BastionAsset,
+  InteractFile,
+  InteractHost,
+  InventoryMetadata,
+} from './types.ts'
 
 const ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 const DEFAULT_PORT = 60022
 const DEFAULT_PATH = '~/.dsh/dsh-ssh-interact.json'
+const MAX_INVENTORY_TTL_MS = 365 * 24 * 60 * 60_000
+const PROVENANCE = new Set<AssetProvenance>([
+  'operator-managed',
+  'discovered',
+  'observed',
+  'legacy-preserved',
+])
+
+export interface InventoryRefreshToken {
+  alias: string
+  incarnation: string
+  configRevision: number
+  generation: number
+}
+
+export type InventoryCommitFailure =
+  | 'incomplete'
+  | 'empty'
+  | 'alias-not-found'
+  | 'alias-recreated'
+  | 'config-changed'
+  | 'generation-missing'
+  | 'stale-generation'
+
+export type InventoryCommitResult =
+  | { ok: true; revision: number; generation: number; committedAt: number }
+  | { ok: false; reason: InventoryCommitFailure }
+
+export interface InventoryStatus {
+  freshness: 'fresh' | 'stale' | 'unknown'
+  revision?: number
+  generation?: number
+  committedAt?: number
+}
 
 export function expandHome(path: string): string {
   if (path.startsWith('~/')) return `${homedir()}${path.slice(1)}`
@@ -20,10 +70,17 @@ export function validateAlias(alias: string): string | undefined {
 export class ConfigStore {
   readonly path: string
   private readonly now: () => number
+  private readonly renameFile: (from: string, to: string) => void
+  private writeCounter = 0
 
-  constructor(path?: string, now?: () => number) {
+  constructor(
+    path?: string,
+    now?: () => number,
+    io?: { rename?: (from: string, to: string) => void },
+  ) {
     this.path = expandHome(path ?? DEFAULT_PATH)
     this.now = now ?? Date.now
+    this.renameFile = io?.rename ?? renameSync
   }
 
   list(): InteractHost[] {
@@ -55,6 +112,8 @@ export class ConfigStore {
       host: input.host,
       port: input.port ?? DEFAULT_PORT,
       user: input.user,
+      incarnation: existing?.incarnation ?? randomUUID(),
+      configRevision: existing === undefined ? 1 : (existing.configRevision ?? 1) + 1,
       createdAt: existing?.createdAt ?? ts,
       updatedAt: ts,
     }
@@ -65,6 +124,7 @@ export class ConfigStore {
     const defaultTarget = input.defaultTarget !== undefined ? input.defaultTarget : existing?.defaultTarget
     if (defaultTarget !== undefined && defaultTarget !== '') entry.defaultTarget = defaultTarget
     if (existing?.assets !== undefined && existing.assets.length > 0) entry.assets = existing.assets
+    if (existing?.inventory !== undefined) entry.inventory = existing.inventory
 
     if (index >= 0) file.hosts[index] = entry
     else file.hosts.push(entry)
@@ -76,14 +136,105 @@ export class ConfigStore {
     const file = this.read()
     const entry = file.hosts.find((host) => host.alias === alias)
     if (entry === undefined) return undefined
-    entry.assets = mergeAssets(entry.assets ?? [], assets)
+    const observed = assets.map((asset) => withProvenance(asset, asset.provenance ?? 'observed'))
+    entry.assets = mergeAssets(entry.assets ?? [], observed)
     entry.updatedAt = this.now()
     this.write(file)
     return entry
   }
 
   addAsset(alias: string, asset: BastionAsset): InteractHost | undefined {
-    return this.saveAssets(alias, [asset])
+    const file = this.read()
+    const entry = file.hosts.find((host) => host.alias === alias)
+    if (entry === undefined) return undefined
+    entry.assets = mergeAssets(entry.assets ?? [], [withProvenance(asset, 'operator-managed')])
+    entry.updatedAt = this.now()
+    this.write(file)
+    return entry
+  }
+
+  beginInventoryRefresh(alias: string): InventoryRefreshToken | undefined {
+    const file = this.read()
+    const entry = file.hosts.find((host) => host.alias === alias)
+    if (entry === undefined || entry.incarnation === undefined || entry.configRevision === undefined) return undefined
+    const current = normalizeInventory(entry.inventory) ?? { revision: 0, refreshGeneration: 0 }
+    const generation = current.refreshGeneration + 1
+    entry.inventory = { ...current, refreshGeneration: generation }
+    this.write(file)
+    return {
+      alias,
+      incarnation: entry.incarnation,
+      configRevision: entry.configRevision,
+      generation,
+    }
+  }
+
+  commitInventory(
+    token: InventoryRefreshToken,
+    assets: BastionAsset[],
+    options: { complete: boolean },
+  ): InventoryCommitResult {
+    if (!options.complete) return { ok: false, reason: 'incomplete' }
+    const discovered = assets
+      .map((asset) => {
+        const normalized = withProvenance(asset, 'discovered')
+        delete normalized.index
+        return normalized
+      })
+      .filter((asset) => asset.name !== '')
+    if (discovered.length === 0) return { ok: false, reason: 'empty' }
+
+    const file = this.read()
+    const entry = file.hosts.find((host) => host.alias === token.alias)
+    if (entry === undefined) return { ok: false, reason: 'alias-not-found' }
+    if (entry.incarnation !== token.incarnation) return { ok: false, reason: 'alias-recreated' }
+    if (entry.configRevision !== token.configRevision) return { ok: false, reason: 'config-changed' }
+    const inventory = normalizeInventory(entry.inventory)
+    if (inventory === undefined || inventory.refreshGeneration < token.generation) {
+      return { ok: false, reason: 'generation-missing' }
+    }
+    if ((inventory.committedGeneration ?? 0) >= token.generation) {
+      return { ok: false, reason: 'stale-generation' }
+    }
+
+    const preserved = (entry.assets ?? []).filter((asset) => (
+      asset.provenance === 'operator-managed' || asset.provenance === 'legacy-preserved'
+    ))
+    entry.assets = mergeAuthoritative(preserved, discovered)
+    const committedAt = this.now()
+    const revision = inventory.revision + 1
+    entry.inventory = {
+      revision,
+      refreshGeneration: inventory.refreshGeneration,
+      committedGeneration: token.generation,
+      committedAt,
+    }
+    entry.updatedAt = committedAt
+    this.write(file)
+    return { ok: true, revision, generation: token.generation, committedAt }
+  }
+
+  inventoryStatus(alias: string, ttlMs: number): InventoryStatus {
+    if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > MAX_INVENTORY_TTL_MS) {
+      return { freshness: 'unknown' }
+    }
+    const entry = this.find(alias)
+    const inventory = normalizeInventory(entry?.inventory)
+    if (
+      inventory?.committedAt === undefined
+      || inventory.committedGeneration === undefined
+      || inventory.revision < 1
+    ) return { freshness: 'unknown' }
+    const now = this.now()
+    if (!Number.isFinite(now)) return { freshness: 'unknown' }
+    const age = now - inventory.committedAt
+    const status: InventoryStatus = {
+      freshness: age < 0 ? 'unknown' : age < ttlMs ? 'fresh' : 'stale',
+      revision: inventory.revision,
+      generation: inventory.committedGeneration,
+      committedAt: inventory.committedAt,
+    }
+    return status
   }
 
   setDefaultTarget(alias: string, target: string): InteractHost | undefined {
@@ -105,22 +256,12 @@ export class ConfigStore {
     return true
   }
 
-  describe(entry: InteractHost): {
-    alias: string
-    host: string
-    port: number
-    user: string
+  describe(entry: InteractHost): ReturnType<ConfigStore['summarize']> & {
     keyPath: string
-    keyReady: boolean
     hasPassphrase: boolean
-    defaultTarget?: string
-    assets?: BastionAsset[]
-    createdAt: number
-    updatedAt: number
   } {
-    const summary = this.summarize(entry)
     return {
-      ...summary,
+      ...this.summarize(entry),
       keyPath: entry.keyPath ?? '',
       hasPassphrase: entry.passphrase !== undefined && entry.passphrase !== '',
     }
@@ -134,20 +275,11 @@ export class ConfigStore {
     keyReady: boolean
     defaultTarget?: string
     assets?: BastionAsset[]
+    inventory?: InventoryMetadata
     createdAt: number
     updatedAt: number
   } {
-    const summary: {
-      alias: string
-      host: string
-      port: number
-      user: string
-      keyReady: boolean
-      defaultTarget?: string
-      assets?: BastionAsset[]
-      createdAt: number
-      updatedAt: number
-    } = {
+    const summary: ReturnType<ConfigStore['summarize']> = {
       alias: entry.alias,
       host: entry.host,
       port: entry.port,
@@ -158,39 +290,168 @@ export class ConfigStore {
     }
     if (entry.defaultTarget !== undefined) summary.defaultTarget = entry.defaultTarget
     if (entry.assets !== undefined && entry.assets.length > 0) summary.assets = entry.assets
+    const inventory = normalizeInventory(entry.inventory)
+    if (inventory !== undefined) summary.inventory = inventory
     return summary
   }
 
   private read(): InteractFile {
     if (!existsSync(this.path)) return { version: 1, hosts: [] }
     const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as Partial<InteractFile>
-    const hosts = Array.isArray(parsed.hosts) ? parsed.hosts : []
+    const hosts = Array.isArray(parsed.hosts)
+      ? parsed.hosts.map((entry) => normalizeHost(entry))
+      : []
     return { version: 1, hosts }
   }
 
   private write(file: InteractFile): void {
     const dir = dirname(this.path)
     const createdDir = !existsSync(dir)
-    if (createdDir) mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const tmp = `${this.path}.tmp`
-    writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-    renameSync(tmp, this.path)
-    chmodSync(this.path, 0o600)
-    if (createdDir) chmodSync(dir, 0o700)
+    if (createdDir) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      chmodSync(dir, 0o700)
+    }
+    const tmp = `${this.path}.${process.pid}.${this.writeCounter++}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+      this.renameFile(tmp, this.path)
+    } finally {
+      if (existsSync(tmp)) unlinkSync(tmp)
+    }
   }
 }
 
-function assetKey(asset: BastionAsset): string {
-  return (asset.ip ?? asset.name).trim().toLowerCase()
+function normalizeHost(entry: InteractHost): InteractHost {
+  const normalized: InteractHost = {
+    ...entry,
+    incarnation: typeof entry.incarnation === 'string' && entry.incarnation !== ''
+      ? entry.incarnation
+      : `legacy:${entry.alias}:${entry.createdAt}`,
+    configRevision: isPositiveInteger(entry.configRevision) ? entry.configRevision : 1,
+  }
+  if (Array.isArray(entry.assets)) normalized.assets = entry.assets.map((asset) => normalizeAsset(asset))
+  const inventory = normalizeInventory(entry.inventory)
+  if (inventory === undefined) delete normalized.inventory
+  else normalized.inventory = inventory
+  return normalized
+}
+
+function normalizeAsset(asset: BastionAsset): BastionAsset {
+  const normalized: BastionAsset = { name: asset.name.trim() }
+  const ip = asset.ip?.trim()
+  if (ip !== undefined && ip !== '') normalized.ip = ip
+  const index = asset.index?.trim()
+  if (index !== undefined && index !== '') normalized.index = index
+  normalized.provenance = PROVENANCE.has(asset.provenance as AssetProvenance)
+    ? asset.provenance
+    : 'legacy-preserved'
+  return normalized
+}
+
+function withProvenance(asset: BastionAsset, provenance: AssetProvenance): BastionAsset {
+  return { ...normalizeAsset(asset), provenance }
+}
+
+function normalizeInventory(value: InventoryMetadata | undefined): InventoryMetadata | undefined {
+  if (value === undefined) return undefined
+  if (!isNonNegativeInteger(value.revision) || !isNonNegativeInteger(value.refreshGeneration)) return undefined
+  const committedGeneration = value.committedGeneration
+  const committedAt = value.committedAt
+  if (committedGeneration === undefined && committedAt === undefined) {
+    return { revision: value.revision, refreshGeneration: value.refreshGeneration }
+  }
+  if (
+    !isPositiveInteger(committedGeneration)
+    || committedGeneration > value.refreshGeneration
+    || value.revision < 1
+    || typeof committedAt !== 'number'
+    || !Number.isFinite(committedAt)
+    || committedAt < 0
+  ) return undefined
+  return {
+    revision: value.revision,
+    refreshGeneration: value.refreshGeneration,
+    committedGeneration,
+    committedAt,
+  }
 }
 
 function mergeAssets(existing: BastionAsset[], incoming: BastionAsset[]): BastionAsset[] {
   const byKey = new Map<string, BastionAsset>()
-  for (const asset of existing) byKey.set(assetKey(asset), asset)
+  for (const asset of existing) byKey.set(assetKey(asset), normalizeAsset(asset))
   for (const asset of incoming) {
-    const key = assetKey(asset)
-    const prev = byKey.get(key)
-    byKey.set(key, prev === undefined ? asset : { ...prev, ...asset })
+    const normalized = normalizeAsset(asset)
+    const key = assetKey(normalized)
+    const previous = byKey.get(key)
+    if (previous === undefined) {
+      byKey.set(key, normalized)
+      continue
+    }
+    const provenance = preserveProvenance(previous.provenance, normalized.provenance)
+    byKey.set(key, { ...previous, ...normalized, provenance })
   }
   return [...byKey.values()]
+}
+
+function mergeAuthoritative(preserved: BastionAsset[], discovered: BastionAsset[]): BastionAsset[] {
+  const result = preserved.map((asset) => normalizeAsset(asset))
+  const incoming = mergeAssets([], discovered)
+  const consumed = new Set<number>()
+
+  for (const [preservedIndex, asset] of result.entries()) {
+    const ip = asset.ip === undefined ? undefined : normalizeIpv4(asset.ip)
+    const name = asset.name.trim().toLowerCase()
+    const matches = incoming
+      .map((candidate, index) => ({ candidate, index }))
+      .filter(({ candidate }) => {
+        const candidateIp = candidate.ip === undefined ? undefined : normalizeIpv4(candidate.ip)
+        return ip !== undefined && candidateIp !== undefined
+          ? ip === candidateIp
+          : name === candidate.name.trim().toLowerCase()
+      })
+    if (matches.length !== 1) continue
+    const match = matches[0]!
+    if (asset.ip === undefined && match.candidate.ip !== undefined) {
+      result[preservedIndex] = { ...asset, ip: match.candidate.ip }
+    }
+    consumed.add(match.index)
+  }
+
+  for (const [index, asset] of incoming.entries()) {
+    if (!consumed.has(index)) result.push(asset)
+  }
+  return result
+}
+
+function assetKey(asset: BastionAsset): string {
+  const ip = asset.ip === undefined ? undefined : normalizeIpv4(asset.ip)
+  return ip === undefined
+    ? `name:${asset.name.trim().toLowerCase()}`
+    : `ip:${ip}`
+}
+
+function preserveProvenance(
+  previous: AssetProvenance | undefined,
+  incoming: AssetProvenance | undefined,
+): AssetProvenance {
+  const left = previous ?? 'legacy-preserved'
+  const right = incoming ?? 'legacy-preserved'
+  return provenanceRank(left) >= provenanceRank(right) ? left : right
+}
+
+function provenanceRank(provenance: AssetProvenance): number {
+  switch (provenance) {
+    case 'operator-managed': return 4
+    case 'legacy-preserved': return 3
+    case 'discovered': return 2
+    case 'observed': return 1
+  }
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 }

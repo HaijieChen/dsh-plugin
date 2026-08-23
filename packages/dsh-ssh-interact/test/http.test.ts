@@ -1,6 +1,10 @@
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { parseHostBody, trustedRequest } from '../src/http.ts'
 import { registerHostRoutes } from '../src/routes.ts'
+import { ConfigStore } from '../src/store.ts'
 
 describe('trustedRequest', () => {
   it('accepts loopback without origin', () => {
@@ -23,7 +27,7 @@ interface CapturedResponse {
   body: unknown
 }
 
-function liveHandler(gui: object) {
+function registeredHandlers(store: object, gui: object) {
   const registrations: Array<{ handler: (req: object, res: object) => Promise<void> }> = []
   const ctx = {
     webServer: {
@@ -33,8 +37,12 @@ function liveHandler(gui: object) {
       },
     },
   }
-  registerHostRoutes(ctx as never, {} as never, gui as never)
-  return registrations[1]!.handler
+  registerHostRoutes(ctx as never, store as never, gui as never)
+  return registrations
+}
+
+function liveHandler(gui: object) {
+  return registeredHandlers({}, gui)[1]!.handler
 }
 
 async function requestLive(
@@ -62,6 +70,28 @@ async function requestLive(
   await handler(req, res)
   return { status, body: result }
 }
+
+describe('host route inventory metadata', () => {
+  it('marks assets added through the operator route as operator-managed', async () => {
+    const store = new ConfigStore(join(mkdtempSync(join(tmpdir(), 'sshx-http-')), 'config.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const handler = registeredHandlers(store, {})[0]!.handler
+
+    const response = await requestLive(
+      handler,
+      'POST',
+      '/plugins/dsh-ssh-interact/hosts/b1/assets',
+      { name: 'manual', ip: '10.0.0.1' },
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual(expect.objectContaining({
+      host: expect.objectContaining({
+        assets: [{ name: 'manual', ip: '10.0.0.1', provenance: 'operator-managed' }],
+      }),
+    }))
+  })
+})
 
 describe('live route ownership', () => {
   it('requires an owner instead of returning global state', async () => {

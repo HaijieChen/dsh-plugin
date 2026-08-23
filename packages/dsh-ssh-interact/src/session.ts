@@ -695,8 +695,9 @@ export class SessionHub {
     let expectedTotal: number | undefined
     let expectedSort: string | undefined
     let screen = session.io.readSince(consumed)
-    let lastLength = screen.length
+    let readOffset = consumed + screen.length
     let screenBytes = Buffer.byteLength(screen)
+    let hasOutput = screen.trim() !== ''
     let stableSince = Date.now()
     let processedLength = -1
     let pageStart = 0
@@ -713,16 +714,17 @@ export class SessionHub {
 
     while (Date.now() < deadline) {
       if (signal?.aborted) throw abortError(signal)
-      const next = session.io.readSince(consumed)
+      const delta = session.io.readSince(readOffset)
       const now = Date.now()
-      if (next.length !== lastLength) {
-        screen = next
-        lastLength = screen.length
-        screenBytes = Buffer.byteLength(screen)
+      if (delta !== '') {
+        screen += delta
+        readOffset += delta.length
+        screenBytes += Buffer.byteLength(delta)
+        if (!hasOutput && delta.trim() !== '') hasOutput = true
         if (screenBytes > MAX_DISCOVERY_BYTES) return result(false)
         stableSince = now
       } else if (
-        screen.trim() !== ''
+        hasOutput
         && screen.length !== processedLength
         && now - stableSince >= this.menuSettleMs
       ) {

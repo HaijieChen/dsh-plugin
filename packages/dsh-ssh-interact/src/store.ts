@@ -325,7 +325,7 @@ export class ConfigStore {
 
     const backup = `${this.path}.pre-migration-v1.bak`
     if (existsSync(backup)) {
-      validateLegacyBackup(backup, raw)
+      validateLegacyBackup(backup)
       return
     }
     const tmp = `${backup}.${process.pid}.${this.writeCounter++}.${randomUUID()}.tmp`
@@ -333,10 +333,10 @@ export class ConfigStore {
       writeFileSync(tmp, raw, { encoding: 'utf8', mode: 0o600 })
       chmodSync(tmp, 0o600)
       linkSync(tmp, backup)
-      validateLegacyBackup(backup, raw)
+      validateLegacyBackup(backup)
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
-        validateLegacyBackup(backup, raw)
+        validateLegacyBackup(backup)
         return
       }
       throw error
@@ -346,11 +346,15 @@ export class ConfigStore {
   }
 }
 
-function validateLegacyBackup(path: string, expected: string): void {
+function validateLegacyBackup(path: string): void {
   if (!lstatSync(path).isFile()) throw new Error(`migration backup is not a file: ${path}`)
-  if (readFileSync(path, 'utf8') !== expected) {
-    throw new Error(`migration backup does not match the legacy source: ${path}`)
+  let parsed: Partial<InteractFile>
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<InteractFile>
+  } catch {
+    throw new Error(`migration backup is invalid JSON: ${path}`)
   }
+  if (!requiresMigration(parsed)) throw new Error(`migration backup is not legacy data: ${path}`)
   chmodSync(path, 0o600)
 }
 

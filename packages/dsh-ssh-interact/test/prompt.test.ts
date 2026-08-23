@@ -125,7 +125,7 @@ describe('parseGateShellMenuPage', () => {
   it('strips terminal string and control sequences from resource names', () => {
     const parsed = parseGateShellMenuPage([
       'GateShell',
-      '  001: \u001b]0;title\u0007ap\u0007p 10.0.0.1:22 ssh root',
+      '  001: \u001b]0;title\u0007ap\u0007\u0085p 10.0.0.1:22 ssh root',
       '1/1, name-asc',
     ].join('\n'))
 
@@ -168,6 +168,13 @@ describe('parseGateShellMenuPage', () => {
       'GateShell',
       '  001: host 10.0.0.1:22 ssh root',
       '  10001: hidden 10.0.0.2:22 ssh root',
+      '  002: malformed-without-ip',
+      '1/1, name-asc',
+    ].join('\n'))).toEqual(expect.objectContaining({ recognized: false }))
+    expect(parseGateShellMenuPage([
+      'GateShell',
+      '  001: host 10.0.0.1:22 ssh root',
+      '  002: malformed-without-ip',
       '1/1, name-asc',
     ].join('\n'))).toEqual(expect.objectContaining({ recognized: false }))
   })

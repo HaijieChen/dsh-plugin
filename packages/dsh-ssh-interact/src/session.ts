@@ -976,8 +976,8 @@ function classifyRefreshFailure(
   signal?: AbortSignal,
 ): NonNullable<InventoryRefreshResult['errorCode']> {
   const error = connected.error?.toLowerCase() ?? ''
+  if ((signal !== undefined && isTimeoutSignal(signal)) || /timeout|timed out/.test(error)) return 'timed-out'
   if (signal?.aborted === true || /abort|cancel|未提供验证码/.test(error)) return 'cancelled'
-  if (/timeout|timed out/.test(error)) return 'timed-out'
   if (/remote.*clos|clos.*remote/.test(error)) return 'remote-closed'
   if (!sessionExists) return 'connect-failed'
   return 'incomplete'

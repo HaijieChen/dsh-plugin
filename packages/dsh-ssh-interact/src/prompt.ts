@@ -36,10 +36,11 @@ const MENU_HINT_RE = /请选择|select host|主机列表|input the (host )?numbe
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
 const ANSI_ROW_RE = /\x1b\[[0-9;]*(?:B|H|f)/g
 const TERMINAL_STRING_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][\s\S]*?\x1b\\)/g
-const UNSAFE_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
+const UNSAFE_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g
 const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/
 const MENU_LINE_RE = /^\s*\[?\s*(\d+)\s*\]?[.):、]?\s+(\S+)(?:\s+\(?(\d{1,3}(?:\.\d{1,3}){3})\)?)?/
 const GATESHELL_ROW_RE = /^\s*(\d+)\s*:\s+(\S+)\s+(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\s+.*)?$/
+const GATESHELL_ROW_PREFIX_RE = /^\s*\d+\s*:/
 const GATESHELL_STATUS_RE = /(?:^|\n)([1-9]\d*)\/([1-9]\d*),\s*([a-z]+-(?:asc|desc))(?=\s|$)/i
 const CLEAR_SCREEN_RE = /\x1b\[[0-9;]*J/g
 
@@ -78,7 +79,10 @@ export function parseGateShellMenuPage(
   let invalidRow = false
   for (const line of frame.split(/\r?\n/)) {
     const match = GATESHELL_ROW_RE.exec(line)
-    if (!match) continue
+    if (!match) {
+      if (GATESHELL_ROW_PREFIX_RE.test(line)) invalidRow = true
+      continue
+    }
     const menuIndex = match[1]!
     const index = Number(menuIndex)
     if (!Number.isSafeInteger(index) || index <= 0 || index > MAX_DISCOVERY_ROWS) {

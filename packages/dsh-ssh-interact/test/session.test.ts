@@ -927,6 +927,22 @@ describe('SessionHub', () => {
     })
   })
 
+  it('classifies an outer timeout signal as timed-out rather than cancelled', async () => {
+    const hub = makeHub(queuedAsk([]), {
+      openIo: async (_host, options) => await new Promise<SessionIo>((_resolve, reject) => {
+        options?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      }),
+    })
+
+    const result = await hub.refreshInventory(OWNER, 'b1', { signal: AbortSignal.timeout(5) })
+
+    expect(result).toMatchObject({
+      ok: false,
+      kind: 'refresh-failed',
+      errorCode: 'timed-out',
+    })
+  })
+
   it('SMS cancellation returns a secret-free refresh failure and preserves authority', async () => {
     const store = tempStore()
     const baseline = store.beginInventoryRefresh('b1')!

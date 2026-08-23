@@ -77,6 +77,27 @@ describe('transactional inventory store', () => {
     expect(readFileSync(backupPath, 'utf8')).toBe('{"version":1')
   })
 
+  it('keeps a valid earlier legacy backup after a later downgrade rewrite', () => {
+    const { path, store } = fixture()
+    const backupPath = `${path}.pre-migration-v1.bak`
+    const legacy = JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1', host: 'bastion.example', port: 60022, user: 'me',
+        createdAt: 1, updatedAt: 1,
+      }],
+    })
+    writeFileSync(path, legacy)
+    store.beginInventoryRefresh('b1')
+    const downgraded = JSON.parse(readFileSync(path, 'utf8')) as { hosts: Array<Record<string, unknown>> }
+    delete downgraded.hosts[0]!.incarnation
+    delete downgraded.hosts[0]!.configRevision
+    writeFileSync(path, `${JSON.stringify(downgraded, null, 2)}\n`)
+
+    expect(() => store.setDefaultTarget('b1', 'app')).not.toThrow()
+    expect(readFileSync(backupPath, 'utf8')).toBe(legacy)
+  })
+
   it('leaves the legacy source untouched when backup creation cannot succeed', () => {
     const { path, store } = fixture()
     const backupPath = `${path}.pre-migration-v1.bak`

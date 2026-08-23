@@ -163,10 +163,9 @@ describe('matchHostTarget', () => {
     ])
   })
 
-  it('matches a unique name substring', () => {
-    expect(matchHostTarget(rows, 'test')).toEqual([
-      { index: '1', name: 'test-enapi', ip: '115.227.41.21' },
-    ])
+  it('rejects unique name and IP substrings as connect targets', () => {
+    expect(matchHostTarget(rows, 'test')).toEqual([])
+    expect(matchHostTarget(rows, '115.227')).toEqual([])
   })
 
   it('keeps only the best tier when an exact name also has prefix matches', () => {

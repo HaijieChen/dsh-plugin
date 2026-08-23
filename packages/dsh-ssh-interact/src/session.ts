@@ -93,6 +93,7 @@ const HANDSHAKE_MS = 15_000
 const DEFAULT_IDLE_MS = 30 * 60_000
 const DEFAULT_SMS_TIMEOUT_MS = 180_000
 const DEFAULT_EXEC_TIMEOUT_MS = 60_000
+const DEFAULT_DISCOVERY_TIMEOUT_MS = 5 * 60_000
 const DEFAULT_MAX_OUTPUT = 2 * 1024 * 1024
 const DEFAULT_WAIT_SLICE_MS = 100
 const DEFAULT_MENU_SETTLE_MS = 500
@@ -113,6 +114,7 @@ export class SessionHub {
   private readonly idleMs: number
   private readonly smsTimeoutMs: number
   private readonly execTimeoutMs: number
+  private readonly discoveryTimeoutMs: number
   private readonly handshakeTimeoutMs: number
   private readonly maxOutputBytes: number
   private readonly waitSliceMs: number
@@ -131,6 +133,7 @@ export class SessionHub {
     idleMs?: number
     smsTimeoutMs?: number
     execTimeoutMs?: number
+    discoveryTimeoutMs?: number
     handshakeTimeoutMs?: number
     maxOutputBytes?: number
     waitSliceMs?: number
@@ -144,6 +147,7 @@ export class SessionHub {
     this.idleMs = opts.idleMs ?? DEFAULT_IDLE_MS
     this.smsTimeoutMs = opts.smsTimeoutMs ?? DEFAULT_SMS_TIMEOUT_MS
     this.execTimeoutMs = opts.execTimeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS
+    this.discoveryTimeoutMs = opts.discoveryTimeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? HANDSHAKE_MS
     this.maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT
     this.waitSliceMs = opts.waitSliceMs ?? DEFAULT_WAIT_SLICE_MS
@@ -704,7 +708,7 @@ export class SessionHub {
     consumed: number,
     signal?: AbortSignal,
   ): Promise<{ screen: string; rows: HostMenuRow[]; hits: HostMenuRow[]; inventoryComplete: boolean }> {
-    const deadline = Date.now() + this.execTimeoutMs
+    const deadline = Date.now() + this.discoveryTimeoutMs
     const coverage = new Map<number, GateShellMenuRow>()
     let expectedTotal: number | undefined
     let expectedSort: string | undefined

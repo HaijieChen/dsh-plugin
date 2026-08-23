@@ -1,4 +1,4 @@
-import { searchResources } from './resource-search.ts'
+import { isValidResourceQuery, normalizeIpv4 } from './resource-search.ts'
 
 export interface HostMenuRow {
   index: string
@@ -130,11 +130,13 @@ export function nonEmptyLineCount(text: string): number {
 }
 
 export function matchHostTarget(rows: HostMenuRow[], target: string): HostMenuRow[] {
-  const result = searchResources(rows, target, {
-    limit: rows.length,
-    key: (row) => `${row.index}\u0000${row.name}\u0000${row.ip ?? ''}`,
+  const needle = target.trim()
+  if (!isValidResourceQuery(needle)) return []
+  const ip = normalizeIpv4(needle)
+  return rows.filter((row) => {
+    if (ip !== undefined) return row.ip !== undefined && normalizeIpv4(row.ip) === ip
+    return row.name.trim().toLowerCase() === needle.toLowerCase()
   })
-  return result.matches.map((match) => match.candidate)
 }
 
 export function detectShellPrompt(text: string): boolean {

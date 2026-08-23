@@ -470,6 +470,38 @@ describe('SessionHub', () => {
     ])
   })
 
+  it('uses a discovery deadline independent from the shorter command timeout', async () => {
+    let page = 1
+    let buffer = [
+      'GateShell',
+      'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+      '  001: first 10.0.0.1:22 ssh root',
+      '3/3, name-asc',
+    ].join('\n')
+    const io: SessionIo = {
+      write(data) {
+        if (data !== 'p') return
+        page++
+        const current = Math.min(page, 3)
+        buffer += `\u001b[H\u001b[J  ${String(current).padStart(3, '0')}: host-${current} 10.0.0.${current}:22 ssh root\n3/3, name-asc`
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk([]), {
+      openIo: async () => io,
+      execTimeoutMs: 40,
+      discoveryTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+
+    const result = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(result).toMatchObject({ ok: true, kind: 'inventory-refreshed' })
+    expect(page).toBe(4)
+  })
+
   it('reuses the refreshed awaiting-host PTY without a second SMS', async () => {
     let buffer = '请输入短信验证码:'
     let opens = 0
@@ -1048,13 +1080,13 @@ describe('SessionHub', () => {
     expect(ask.smsCalls).toBe(2)
   })
 
-  it('keeps an ambiguous target for the agent', async () => {
+  it('keeps a partial target for the agent without selecting a resource', async () => {
     const ask = queuedAsk(['123456'])
     const hub = makeHub(ask)
     const result = await hub.connect(OWNER, 'b1', { target: 'e' })
     expect(result.ok).toBe(false)
     expect(result.status).toBe('awaiting-host')
-    expect(result.error).toBe('target is ambiguous: e')
+    expect(result.error).toBe('target not found: e')
   })
 
   it('parallel connect on the same alias while first is in flight rejects', async () => {

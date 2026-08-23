@@ -59,6 +59,24 @@ describe('transactional inventory store', () => {
     expect(readFileSync(backupPath, 'utf8')).toBe(legacy)
   })
 
+  it('rejects a mismatched existing legacy backup before rewriting the source', () => {
+    const { path, store } = fixture()
+    const backupPath = `${path}.pre-migration-v1.bak`
+    const legacy = JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1', host: 'bastion.example', port: 60022, user: 'me',
+        createdAt: 1, updatedAt: 1,
+      }],
+    })
+    writeFileSync(path, legacy)
+    writeFileSync(backupPath, '{"version":1')
+
+    expect(() => store.beginInventoryRefresh('b1')).toThrow(/backup/i)
+    expect(readFileSync(path, 'utf8')).toBe(legacy)
+    expect(readFileSync(backupPath, 'utf8')).toBe('{"version":1')
+  })
+
   it('leaves the legacy source untouched when backup creation cannot succeed', () => {
     const { path, store } = fixture()
     const backupPath = `${path}.pre-migration-v1.bak`

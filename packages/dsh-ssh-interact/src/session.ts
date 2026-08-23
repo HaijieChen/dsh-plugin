@@ -521,7 +521,7 @@ export class SessionHub {
         if (options?.kiAsked) options.kiAsked.value = true
         const answers: string[] = []
         for (const prompt of prompts) {
-          answers.push(await ask.sms(prompt, this.smsSignal(signal ?? options?.signal), options?.agent))
+          answers.push(await this.askSms(ask, prompt, signal ?? options?.signal, options?.agent))
         }
         return answers
       },
@@ -570,7 +570,7 @@ export class SessionHub {
           this.drop(session, 'SMS verification failed')
           return fail(session.alias, 'SMS verification failed', session.sessionId)
         }
-        const code = await ask.sms(recent, this.smsSignal(options?.signal), options?.agent)
+        const code = await this.askSms(ask, recent, options?.signal, options?.agent)
         consumed = screen.length
         session.handshakeConsumed = consumed
         session.io.write(`${code}\n`)
@@ -845,6 +845,21 @@ export class SessionHub {
     return fail(session.alias, message, session.sessionId)
   }
 
+  private async askSms(
+    ask: AskUser,
+    detail: string,
+    user?: AbortSignal,
+    agent?: AskAgent,
+  ): Promise<string> {
+    const signal = this.smsSignal(user)
+    try {
+      return await ask.sms(detail, signal, agent)
+    } catch (error) {
+      if (isTimeoutSignal(signal)) throw new Error('SMS input timed out')
+      throw error
+    }
+  }
+
   private smsSignal(user?: AbortSignal): AbortSignal {
     const timeout = AbortSignal.timeout(this.smsTimeoutMs)
     return user ? AbortSignal.any([user, timeout]) : timeout
@@ -945,6 +960,14 @@ function sameResourceTarget(session: SessionRecord, requestedTarget: string): bo
 
 function connectionIdentity(host: InteractHost): string {
   return [host.incarnation ?? '', host.host, host.port, host.user].join('\u0000')
+}
+
+function isTimeoutSignal(signal: AbortSignal): boolean {
+  if (!signal.aborted) return false
+  const reason = signal.reason
+  return reason instanceof Error
+    ? reason.name === 'TimeoutError' || /timeout|timed out/i.test(reason.message)
+    : /timeout|timed out/i.test(String(reason ?? ''))
 }
 
 function classifyRefreshFailure(

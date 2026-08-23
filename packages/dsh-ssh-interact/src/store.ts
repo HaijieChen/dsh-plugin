@@ -3,6 +3,7 @@ import {
   chmodSync,
   existsSync,
   lstatSync,
+  linkSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -324,22 +325,33 @@ export class ConfigStore {
 
     const backup = `${this.path}.pre-migration-v1.bak`
     if (existsSync(backup)) {
-      if (!lstatSync(backup).isFile()) throw new Error(`migration backup is not a file: ${backup}`)
+      validateLegacyBackup(backup, raw)
       return
     }
+    const tmp = `${backup}.${process.pid}.${this.writeCounter++}.${randomUUID()}.tmp`
     try {
-      writeFileSync(backup, raw, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
-      chmodSync(backup, 0o600)
+      writeFileSync(tmp, raw, { encoding: 'utf8', mode: 0o600 })
+      chmodSync(tmp, 0o600)
+      linkSync(tmp, backup)
+      validateLegacyBackup(backup, raw)
     } catch (error) {
-      if (
-        error instanceof Error
-        && 'code' in error
-        && error.code === 'EEXIST'
-        && lstatSync(backup).isFile()
-      ) return
+      if (error instanceof Error && 'code' in error && error.code === 'EEXIST') {
+        validateLegacyBackup(backup, raw)
+        return
+      }
       throw error
+    } finally {
+      if (existsSync(tmp)) unlinkSync(tmp)
     }
   }
+}
+
+function validateLegacyBackup(path: string, expected: string): void {
+  if (!lstatSync(path).isFile()) throw new Error(`migration backup is not a file: ${path}`)
+  if (readFileSync(path, 'utf8') !== expected) {
+    throw new Error(`migration backup does not match the legacy source: ${path}`)
+  }
+  chmodSync(path, 0o600)
 }
 
 function requiresMigration(file: Partial<InteractFile>): boolean {

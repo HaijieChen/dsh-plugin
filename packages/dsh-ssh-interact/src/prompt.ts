@@ -35,6 +35,8 @@ const SMS_ERROR_RE = /验证码错误|incorrect code|invalid code|验证失败|o
 const MENU_HINT_RE = /请选择|select host|主机列表|input the (host )?number|资产列表|主机编号|please (select|choose)|choose a host|请输入序号|请输入编号/i
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g
 const ANSI_ROW_RE = /\x1b\[[0-9;]*(?:B|H|f)/g
+const TERMINAL_STRING_RE = /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][\s\S]*?\x1b\\)/g
+const UNSAFE_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g
 const SHELL_RE = /(?:^|\n)[^\n]*[$#>] ?$/
 const MENU_LINE_RE = /^\s*\[?\s*(\d+)\s*\]?[.):、]?\s+(\S+)(?:\s+\(?(\d{1,3}(?:\.\d{1,3}){3})\)?)?/
 const GATESHELL_ROW_RE = /^\s*(\d+)\s*:\s+(\S+)\s+(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\s+.*)?$/
@@ -52,7 +54,11 @@ function isPlausibleHostName(name: string): boolean {
 }
 
 function normalizeTerminalText(text: string): string {
-  return text.replace(ANSI_ROW_RE, '\n').replace(ANSI_RE, '')
+  return text
+    .replace(TERMINAL_STRING_RE, '')
+    .replace(ANSI_ROW_RE, '\n')
+    .replace(ANSI_RE, '')
+    .replace(UNSAFE_CONTROL_RE, '')
 }
 
 function latestTerminalFrame(text: string): string {

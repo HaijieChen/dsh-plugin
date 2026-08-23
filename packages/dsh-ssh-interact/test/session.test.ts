@@ -906,6 +906,27 @@ describe('SessionHub', () => {
     expect(ask.smsCalls).toBe(1)
   })
 
+  it('classifies an expired SMS prompt as timed-out rather than cancelled', async () => {
+    const ask: AskUser = {
+      async sms(_detail, signal) {
+        await new Promise<void>((_resolve, reject) => {
+          if (signal?.aborted) return reject(new Error('aborted'))
+          signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+        return ''
+      },
+    }
+    const hub = makeHub(ask, { smsTimeoutMs: 5 })
+
+    const result = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(result).toMatchObject({
+      ok: false,
+      kind: 'refresh-failed',
+      errorCode: 'timed-out',
+    })
+  })
+
   it('SMS cancellation returns a secret-free refresh failure and preserves authority', async () => {
     const store = tempStore()
     const baseline = store.beginInventoryRefresh('b1')!

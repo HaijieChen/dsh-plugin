@@ -122,6 +122,19 @@ describe('parseGateShellMenuPage', () => {
     expect(rows[0]?.fingerprint).not.toBe(rows[1]?.fingerprint)
   })
 
+  it('strips terminal string and control sequences from resource names', () => {
+    const parsed = parseGateShellMenuPage([
+      'GateShell',
+      '  001: \u001b]0;title\u0007ap\u0007p 10.0.0.1:22 ssh root',
+      '1/1, name-asc',
+    ].join('\n'))
+
+    expect(parsed).toMatchObject({
+      recognized: true,
+      rows: [expect.objectContaining({ name: 'app' })],
+    })
+  })
+
   it('parses only the current viewport after an ANSI clear-screen redraw', () => {
     const screen = [
       'GateShell\n  001: first  10.0.0.1:22  ssh  root\n2/3, name-asc',

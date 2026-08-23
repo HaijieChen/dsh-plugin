@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -36,6 +36,62 @@ describe('transactional inventory store', () => {
     expect(host?.incarnation).toBe('legacy:b1:1')
     expect(host?.configRevision).toBe(1)
     expect(store.inventorySnapshot('b1', 24 * 60 * 60_000).status.freshness).toBe('unknown')
+  })
+
+  it('creates one mode-0600 exact backup before the first legacy metadata write', () => {
+    const { path, store } = fixture()
+    const backupPath = `${path}.pre-migration-v1.bak`
+    const legacy = JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1', host: 'bastion.example', port: 60022, user: 'me',
+        createdAt: 1, updatedAt: 1,
+        assets: [{ name: 'legacy', ip: '10.0.0.1', index: '7' }],
+      }],
+    })
+    writeFileSync(path, legacy)
+
+    const token = store.beginInventoryRefresh('b1')!
+
+    expect(readFileSync(backupPath, 'utf8')).toBe(legacy)
+    expect(statSync(backupPath).mode & 0o777).toBe(0o600)
+    expect(store.commitInventory(token, [{ name: 'legacy', ip: '10.0.0.1' }], { complete: true }).ok).toBe(true)
+    expect(readFileSync(backupPath, 'utf8')).toBe(legacy)
+  })
+
+  it('leaves the legacy source untouched when backup creation cannot succeed', () => {
+    const { path, store } = fixture()
+    const backupPath = `${path}.pre-migration-v1.bak`
+    const legacy = JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1', host: 'bastion.example', port: 60022, user: 'me',
+        createdAt: 1, updatedAt: 1,
+      }],
+    })
+    writeFileSync(path, legacy)
+    mkdirSync(backupPath)
+
+    expect(() => store.beginInventoryRefresh('b1')).toThrow()
+    expect(readFileSync(path, 'utf8')).toBe(legacy)
+  })
+
+  it('reclassifies a uniquely rediscovered legacy identity as discovered', () => {
+    const { path, store } = fixture()
+    writeFileSync(path, JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1', host: 'bastion.example', port: 60022, user: 'me',
+        createdAt: 1, updatedAt: 1,
+        assets: [{ name: 'legacy', ip: '10.0.0.1', index: '7' }],
+      }],
+    }))
+    const token = store.beginInventoryRefresh('b1')!
+
+    expect(store.commitInventory(token, [{ name: 'legacy', ip: '10.0.0.1' }], { complete: true }).ok).toBe(true)
+    expect(store.find('b1')?.assets).toEqual([
+      { name: 'legacy', ip: '10.0.0.1', provenance: 'discovered' },
+    ])
   })
 
   it('distinguishes operator-managed, observed, and discovered rows', () => {

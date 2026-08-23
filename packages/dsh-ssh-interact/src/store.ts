@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -299,6 +300,7 @@ export class ConfigStore {
       mkdirSync(dir, { recursive: true, mode: 0o700 })
       chmodSync(dir, 0o700)
     }
+    this.ensureLegacyBackup()
     const tmp = `${this.path}.${process.pid}.${this.writeCounter++}.${randomUUID()}.tmp`
     try {
       writeFileSync(tmp, `${JSON.stringify(file, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
@@ -307,6 +309,41 @@ export class ConfigStore {
       if (existsSync(tmp)) unlinkSync(tmp)
     }
   }
+
+  private ensureLegacyBackup(): void {
+    if (!existsSync(this.path)) return
+    const raw = readFileSync(this.path, 'utf8')
+    const parsed = JSON.parse(raw) as Partial<InteractFile>
+    if (!requiresMigration(parsed)) return
+
+    const backup = `${this.path}.pre-migration-v1.bak`
+    if (existsSync(backup)) {
+      if (!lstatSync(backup).isFile()) throw new Error(`migration backup is not a file: ${backup}`)
+      return
+    }
+    try {
+      writeFileSync(backup, raw, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      chmodSync(backup, 0o600)
+    } catch (error) {
+      if (
+        error instanceof Error
+        && 'code' in error
+        && error.code === 'EEXIST'
+        && lstatSync(backup).isFile()
+      ) return
+      throw error
+    }
+  }
+}
+
+function requiresMigration(file: Partial<InteractFile>): boolean {
+  if (!Array.isArray(file.hosts)) return false
+  return file.hosts.some((host) => {
+    if (typeof host.incarnation !== 'string' || host.incarnation === '') return true
+    if (!isPositiveInteger(host.configRevision)) return true
+    return Array.isArray(host.assets)
+      && host.assets.some((asset) => !PROVENANCE.has(asset.provenance as AssetProvenance))
+  })
 }
 
 function normalizeHost(entry: InteractHost): InteractHost {
@@ -440,7 +477,9 @@ function mergeAuthoritative(preserved: BastionAsset[], discovered: BastionAsset[
     if (matchCount !== 1) continue
     const matchIndex = (ipMatches ?? nameMatches)!.onlyIndex
     const match = incoming[matchIndex]!
-    if (asset.ip === undefined && match.ip !== undefined) {
+    if (asset.provenance === 'legacy-preserved') {
+      result[preservedIndex] = { ...match, provenance: 'discovered' }
+    } else if (asset.ip === undefined && match.ip !== undefined) {
       result[preservedIndex] = { ...asset, ip: match.ip }
     }
     consumed.add(matchIndex)

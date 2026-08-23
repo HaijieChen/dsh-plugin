@@ -10,7 +10,7 @@ It lives next to [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/ma
 
 | Tool | Role |
 | --- | --- |
-| `sshx_list` | List configured bastion entries (no key material) |
+| `sshx_list` | List configured bastions plus aggregate inventory count/freshness (no resource candidates or key material) |
 | `sshx_add` | Add or update a bastion (`alias`, `host`, `user`, `keyPath`; optional `port`, `passphrase`, `defaultTarget`) |
 | `sshx_search_assets` | Canonical resource lookup. Cache-only by default; optionally performs an explicit authoritative refresh and returns structured match/freshness/reset states |
 | `sshx_connect` | Connect to the exact Agent-provided `target`; cached direct-login shortcuts are revalidated and otherwise the live host menu is used |
@@ -18,7 +18,7 @@ It lives next to [`dsh-ssh`](https://github.com/zhu1090093659/dsh-web-ui/tree/ma
 | `sshx_send` / `sshx_read` | Raw write / incremental read on the same PTY |
 | `sshx_sessions` / `sshx_close` | List or close live sessions |
 
-Within one conversation, connect reuses a `ready` session for the same alias unless `reset: true`. MFA, locks, and PTYs are isolated across conversations. Idle sessions drop after 30 minutes. There is **no auto-reconnect** (that would send another SMS).
+Within one conversation, connect reuses a `ready` session only when both alias and resolved resource identity match; a different target requires explicit `reset: true` and leaves the old PTY untouched until acknowledged. MFA, locks, and PTYs are isolated across conversations. Idle sessions drop after 30 minutes. There is **no auto-reconnect** (that would send another SMS).
 
 ## Resource resolution workflow
 
@@ -31,10 +31,10 @@ The Agent determines the resource machine; the human handles SMS MFA only and is
 
 ## Security
 
-- Hosts and revisioned resource inventory live in `~/.dsh/dsh-ssh-interact.json` (file `0600`, directory `0700`) and are committed through a unique temporary file plus atomic rename.
+- Hosts and revisioned resource inventory live in `~/.dsh/dsh-ssh-interact.json` (file `0600`, directory `0700`) and are committed through a unique temporary file plus atomic rename. The first metadata write for a legacy file creates one exact mode-`0600` sibling backup and never overwrites or auto-restores it.
 - Optional key `passphrase` is stored in that private file in plaintext (same trust model as `dsh-ssh`).
 - SMS codes stay in memory, are written to the PTY, and never land in the store, search/refresh output, tool-arg logs, or `sshx_sessions`.
-- `sshx_list` only reports whether `keyPath` exists. Private key bytes never go to the model.
+- `sshx_list` reports bastion configuration plus inventory count/freshness, but no resource names, IPs, menu indices, or private key bytes. Resource candidates are available only through `sshx_search_assets`.
 - Remote PTY output is returned verbatim and may contain secrets.
 
 ## Install

@@ -92,7 +92,12 @@ describe('createTools', () => {
       'sshx_close',
     ])
     expect(byName.sshx_connect?.timeoutMs).toBe(360000)
-    expect(Object.keys(byName.sshx_connect?.parameters ?? {})).not.toContain('discover')
+    expect(byName.sshx_search_assets?.parameters).toMatchObject({ additionalProperties: false })
+    expect(byName.sshx_connect?.parameters).toMatchObject({
+      additionalProperties: false,
+      required: expect.arrayContaining(['alias', 'target']),
+    })
+    expect((byName.sshx_connect?.parameters as { properties?: object }).properties).not.toHaveProperty('discover')
     expect(SSHX_GUIDANCE).toContain('sshx_search_assets')
     expect(SSHX_GUIDANCE).not.toContain('先查询项目的云效流水线')
     expect(SSHX_GUIDANCE).toContain('不要让用户选择资源机')
@@ -101,6 +106,19 @@ describe('createTools', () => {
     expect(Config({}).inventoryTtlMs).toBe(24 * 60 * 60_000)
     expect(() => Config({ inventoryTtlMs: 999 })).toThrow()
     expect(() => Config({ inventoryTtlMs: 366 * 24 * 60 * 60_000 })).toThrow()
+  })
+
+  it('rejects undeclared search and connect fields at the public contract boundary', async () => {
+    const { byName } = setup()
+
+    await expect(byName.sshx_search_assets!.execute(
+      { alias: 'b1', query: 'app', refreshh: true },
+      ownerlessCtx(),
+    )).rejects.toThrow(/refreshh|additional/i)
+    await expect(byName.sshx_connect!.execute(
+      { alias: 'b1', target: 'app', discover: true },
+      runCtx(),
+    )).rejects.toThrow(/discover|additional/i)
   })
 
   it('searches fresh cache ownerlessly with exact-tier uniqueness', async () => {
@@ -166,18 +184,20 @@ describe('createTools', () => {
 
     const invalid = await search.execute({ alias: 'legacy', query: '999.999.999.999' }, ownerlessCtx()) as Record<string, unknown>
     const invalidBeforeAlias = await search.execute({ alias: 'missing', query: '   ' }, ownerlessCtx()) as Record<string, unknown>
+    const invalidAlias = await search.execute({ alias: 'bad alias', query: 'app' }, ownerlessCtx()) as Record<string, unknown>
     const missing = await search.execute({ alias: 'missing', query: 'app' }, ownerlessCtx()) as Record<string, unknown>
-    const stale = await search.execute({ alias: 'legacy', query: 'legacy-app' }, ownerlessCtx()) as Record<string, unknown>
+    const manual = await search.execute({ alias: 'legacy', query: 'legacy-app' }, ownerlessCtx()) as Record<string, unknown>
 
     expect(invalid).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
     expect(invalidBeforeAlias).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
+    expect(invalidAlias).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
     expect(missing).toEqual(expect.objectContaining({ status: 'missing', fullMatchCount: 0 }))
-    expect(stale).toEqual(expect.objectContaining({
-      status: 'refresh-required',
+    expect(manual).toEqual(expect.objectContaining({
+      status: 'unique',
       freshness: 'unknown',
       fullMatchCount: 1,
+      resolvedTarget: '10.0.0.8',
     }))
-    expect(stale).not.toHaveProperty('resolvedTarget')
   })
 
   it('marks an expired authoritative inventory as refresh-required without network access', async () => {
@@ -204,6 +224,21 @@ describe('createTools', () => {
     }))
     expect(result).not.toHaveProperty('resolvedTarget')
     expect(refreshCalls).toBe(0)
+  })
+
+  it('never reports unique when the only matching row has no safe target', async () => {
+    const { byName, store } = setup()
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: '999.999.999.999' }], { complete: true })
+
+    const result = await byName.sshx_search_assets!.execute(
+      { alias: 'b1', query: '999.' },
+      ownerlessCtx(),
+    ) as Record<string, unknown>
+
+    expect(result).toMatchObject({ status: 'no-match', fullMatchCount: 0, candidates: [] })
+    expect(result).not.toHaveProperty('resolvedTarget')
   })
 
   it('requires an owner before refresh and preflights a ready alias without reset', async () => {
@@ -290,7 +325,7 @@ describe('createTools', () => {
   })
 
   it('sshx_add then sshx_list shows alias and keyReady', async () => {
-    const { byName, keyPath } = setup()
+    const { byName, keyPath, store } = setup()
     await byName.sshx_add!.execute(
       {
         alias: 'b1',
@@ -300,11 +335,15 @@ describe('createTools', () => {
       },
       runCtx(),
     )
+    store.addAsset('b1', { name: 'manual-app', ip: '10.0.0.8' })
     const listed = (await byName.sshx_list!.execute({}, runCtx())) as {
-      hosts: Array<{ alias: string; keyReady: boolean }>
+      hosts: Array<{ alias: string; keyReady: boolean; resourceCount: number }>
     }
     expect(listed.hosts[0]?.alias).toBe('b1')
     expect(listed.hosts[0]?.keyReady).toBe(true)
+    expect(listed.hosts[0]?.resourceCount).toBe(1)
+    expect(listed.hosts[0]).not.toHaveProperty('assets')
+    expect(JSON.stringify(listed)).not.toContain('manual-app')
   })
 
   it('sshx_add does not echo passphrase in render text', async () => {
@@ -322,20 +361,11 @@ describe('createTools', () => {
     expect(JSON.stringify(value)).not.toContain('s3cret-pass')
   })
 
-  it('sshx_connect without target returns the menu to the agent', async () => {
-    const { byName, keyPath } = setup()
-    await byName.sshx_add!.execute(
-      { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
-      runCtx(),
-    )
-    const result = (await byName.sshx_connect!.execute({ alias: 'b1' }, runCtx())) as {
-      ok: boolean
-      status: string
-      error?: string
-    }
-    expect(result.ok).toBe(false)
-    expect(result.status).toBe('awaiting-host')
-    expect(result.error).toBe('target is required')
+  it('sshx_connect rejects a missing target before owner or network work', async () => {
+    const { byName } = setup()
+
+    await expect(byName.sshx_connect!.execute({ alias: 'b1' }, ownerlessCtx()))
+      .rejects.toThrow(/target|required/i)
   })
 
   it('sshx_exec whoami stdout contains root', async () => {
@@ -407,7 +437,7 @@ describe('createTools', () => {
 
   it('fails closed when a runtime tool has no Agent owner', async () => {
     const { byName } = setup()
-    const connect = await byName.sshx_connect!.execute({ alias: 'b1' }, ownerlessCtx()) as { error?: string }
+    const connect = await byName.sshx_connect!.execute({ alias: 'b1', target: 'app' }, ownerlessCtx()) as { error?: string }
     const sessions = await byName.sshx_sessions!.execute({}, ownerlessCtx()) as { error?: string }
     const close = await byName.sshx_close!.execute({}, ownerlessCtx()) as { error?: string }
     expect(connect.error).toMatch(/agent-owned session required/)
@@ -473,8 +503,9 @@ describe('createTools', () => {
     hubs.push(hub)
     const tools = createTools(hub, store)
     const connect = tools.find((tool) => tool.name === 'sshx_connect')!
-    const value = await connect.execute({ alias: 'b1' }, runCtx())
-    const rendered = renderText(connect, { alias: 'b1' }, value)
+    const args = { alias: 'b1', target: 'missing-resource' }
+    const value = await connect.execute(args, runCtx())
+    const rendered = renderText(connect, args, value)
     expect(rendered).not.toMatch(/unknown error/i)
     expect(rendered).toMatch(/请选择主机|\(unparsed menu\)/i)
   })

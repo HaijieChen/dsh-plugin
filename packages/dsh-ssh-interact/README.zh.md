@@ -10,7 +10,7 @@
 
 | 工具 | 作用 |
 | --- | --- |
-| `sshx_list` | 列出已配堡垒机（无密钥内容） |
+| `sshx_list` | 列出已配堡垒机及库存数量/freshness 汇总（无资源候选和密钥内容） |
 | `sshx_add` | 加或更新一条堡垒机（`alias` `host` `user` `keyPath`，可选 `port` `passphrase` `defaultTarget`） |
 | `sshx_search_assets` | 唯一公开资源发现入口；默认只查缓存，可显式完整刷新，并返回结构化匹配、freshness 与 reset 状态 |
 | `sshx_connect` | 连接 Agent 提供的精确 `target`；缓存直连捷径会复验，否则回到实时菜单校验 |
@@ -18,7 +18,7 @@
 | `sshx_send` / `sshx_read` | 同一条 PTY 上写原始输入 / 读增量输出 |
 | `sshx_sessions` / `sshx_close` | 列出会话或关闭会话 |
 
-同一对话内，同 alias 的 `ready` 会话默认复用；不同对话的 MFA、锁和 PTY 完全隔离。`reset: true` 才重新走两阶段。空闲 30 分钟断开。**不自动重连**（重连会再发短信）。
+同一对话内，只有 alias 与已解析资源身份都一致时才复用 `ready` 会话；目标不一致会保留旧 PTY，并要求显式 `reset: true` 二次确认。不同对话的 MFA、锁和 PTY 完全隔离。空闲 30 分钟断开。**不自动重连**（重连会再发短信）。
 
 ## 资源解析流程
 
@@ -31,10 +31,10 @@
 
 ## 安全
 
-- 配置和带修订号的资源库存存 `~/.dsh/dsh-ssh-interact.json`（文件 0600，目录 0700），经唯一临时文件和 atomic rename 提交。
+- 配置和带修订号的资源库存存 `~/.dsh/dsh-ssh-interact.json`（文件 0600，目录 0700），经唯一临时文件和 atomic rename 提交；legacy 文件首次写入元数据前会生成一份精确的 mode-0600 同级备份，后续不覆盖也不自动恢复。
 - 若有密钥 `passphrase`，以明文放在该私有文件（与 `dsh-ssh` 同一信任模型）。
 - 短信验证码只在内存里转手写入 PTY，不落盘、不进 search/refresh 输出、不进工具参数日志、不进 `sshx_sessions`。
-- `sshx_list` 只报 `keyPath` 是否存在，私钥内容不到达模型。
+- `sshx_list` 只报堡垒机配置和库存数量/freshness，不返回资源名、IP、菜单 index 或私钥内容；资源候选只从 `sshx_search_assets` 获取。
 - 远程 PTY 输出原样返回，可能含敏感信息。
 
 ## 安装

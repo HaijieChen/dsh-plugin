@@ -1,5 +1,10 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import {
+  defineTool,
+  ToolArgsError,
+  validateJsonSchemaValue,
+  type ToolDefinition,
+} from '@deepseek-ai/dsh-tools'
 import type { GuiConnect } from './gui-connect.ts'
 import {
   isValidResourceQuery,
@@ -8,7 +13,12 @@ import {
   type ResourceSearchState,
 } from './resource-search.ts'
 import type { InventoryRefreshResult, SessionHub } from './session.ts'
-import { DEFAULT_INVENTORY_TTL_MS, type ConfigStore, type InventoryStatus } from './store.ts'
+import {
+  DEFAULT_INVENTORY_TTL_MS,
+  validateAlias,
+  type ConfigStore,
+  type InventoryStatus,
+} from './store.ts'
 import type { AssetProvenance, SessionStatus } from './types.ts'
 
 const STATUS = ['connecting', 'awaiting-sms', 'awaiting-host', 'ready', 'closed'] as const
@@ -42,6 +52,19 @@ function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T)
   return result
 }
 
+function closeParameters(tool: ToolDefinition): ToolDefinition {
+  const parameters = { ...tool.parameters, additionalProperties: false } as const
+  return {
+    ...tool,
+    parameters,
+    async execute(args, exec) {
+      const violations = validateJsonSchemaValue(parameters, args, 'args')
+      if (violations.length > 0) throw new ToolArgsError(violations)
+      return tool.execute(args, exec)
+    },
+  }
+}
+
 type AssetSearchStatus = ResourceSearchState
   | 'missing'
   | 'refresh-required'
@@ -71,7 +94,7 @@ interface AssetSearchOutput {
   sessionId?: string
   sessionStatus?: SessionStatus
   recovery?: InventoryRefreshResult['recovery']
-  errorCode?: string
+  errorCode?: InventoryRefreshResult['errorCode'] | 'owner-required'
 }
 
 function cachedAssetSearch(
@@ -91,7 +114,7 @@ function cachedAssetSearch(
     candidates: [] as AssetSearchCandidate[],
   }
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return { ...base, status: 'invalid' }
-  if (!isValidResourceQuery(query)) return { ...base, status: 'invalid' }
+  if (!isValidResourceQuery(query) || validateAlias(alias) !== undefined) return { ...base, status: 'invalid' }
 
   const snapshot = store.inventorySnapshot(alias, ttlMs)
   if (snapshot.host === undefined) return { ...base, status: 'missing' }
@@ -115,14 +138,19 @@ function cachedAssetSearch(
     candidates,
     ...(snapshot.status.revision === undefined ? {} : { inventoryRevision: snapshot.status.revision }),
   }
-  if (snapshot.status.freshness !== 'fresh') return { ...common, status: 'refresh-required' }
+  const unique = result.state === 'unique' && result.resolvedTarget !== undefined
+  const uniqueProvenance = result.matches[0]?.candidate.provenance
+  const preservedHint = unique
+    && (uniqueProvenance === 'operator-managed' || uniqueProvenance === 'legacy-preserved')
+  if (snapshot.status.freshness !== 'fresh' && !preservedHint) {
+    return { ...common, status: 'refresh-required' }
+  }
   if (result.state === 'no-match') return { ...common, status: 'no-match' }
   if (result.state === 'ambiguous') return { ...common, status: 'ambiguous' }
-  return {
-    ...common,
-    status: 'unique',
-    ...(result.resolvedTarget === undefined ? {} : { resolvedTarget: result.resolvedTarget }),
+  if (!unique) {
+    return { ...common, status: 'no-match', fullMatchCount: 0, candidates: [] }
   }
+  return { ...common, status: 'unique', resolvedTarget: result.resolvedTarget }
 }
 
 function withoutResolvedTarget(output: AssetSearchOutput): AssetSearchOutput {
@@ -168,7 +196,7 @@ export function createTools(
   const inventoryTtlMs = options?.inventoryTtlMs ?? DEFAULT_INVENTORY_TTL_MS
   const list = defineTool({
     name: 'sshx_list',
-    description: 'List configured bastion hosts (alias, host, user, keyReady). No key material. Use sshx_search_assets to resolve a resource before sshx_connect.',
+    description: 'List configured bastion hosts and aggregate inventory state. No resource candidates or key material. Use sshx_search_assets to resolve a resource before sshx_connect.',
     parameters: {},
     output: {
       schema: {
@@ -188,32 +216,9 @@ export function createTools(
                 user: { type: 'string', required: true },
                 keyReady: { type: 'boolean', required: true },
                 defaultTarget: { type: 'string' },
-                assets: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      name: { type: 'string', required: true },
-                      ip: { type: 'string' },
-                      index: { type: 'string' },
-                      provenance: {
-                        type: 'string',
-                        enum: ['operator-managed', 'discovered', 'observed', 'legacy-preserved'],
-                      },
-                    },
-                  },
-                },
-                inventory: {
-                  type: 'object',
-                  additionalProperties: false,
-                  properties: {
-                    revision: { type: 'integer', required: true },
-                    refreshGeneration: { type: 'integer', required: true },
-                    committedGeneration: { type: 'integer' },
-                    committedAt: { type: 'integer' },
-                  },
-                },
+                resourceCount: { type: 'integer', required: true },
+                inventoryFreshness: { type: 'string', enum: ['fresh', 'stale', 'unknown'], required: true },
+                inventoryRevision: { type: 'integer' },
                 createdAt: { type: 'integer', required: true },
                 updatedAt: { type: 'integer', required: true },
               },
@@ -226,13 +231,30 @@ export function createTools(
         if (hosts.length === 0) return text('no hosts configured')
         return text(hosts.map((host) => {
           const target = host.defaultTarget ? ` target=${host.defaultTarget}` : ''
-          const assets = host.assets?.length ? ` assets=${host.assets.length}` : ''
-          return `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady}${target}${assets}`
+          return `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady}${target} resources=${host.resourceCount} inventory=${host.inventoryFreshness}`
         }).join('\n'))
       },
     },
     async execute() {
-      return { hosts: store.list().map((entry) => store.summarize(entry)) }
+      return {
+        hosts: store.list().map((entry) => {
+          const summary = store.summarize(entry)
+          const inventory = store.inventorySnapshot(entry.alias, inventoryTtlMs).status
+          return {
+            alias: summary.alias,
+            host: summary.host,
+            port: summary.port,
+            user: summary.user,
+            keyReady: summary.keyReady,
+            ...(summary.defaultTarget === undefined ? {} : { defaultTarget: summary.defaultTarget }),
+            resourceCount: entry.assets?.length ?? 0,
+            inventoryFreshness: inventory.freshness,
+            ...(inventory.revision === undefined ? {} : { inventoryRevision: inventory.revision }),
+            createdAt: summary.createdAt,
+            updatedAt: summary.updatedAt,
+          }
+        }),
+      }
     },
   })
 
@@ -290,7 +312,7 @@ export function createTools(
     },
   })
 
-  const search = defineTool({
+  const search = closeParameters(defineTool({
     name: 'sshx_search_assets',
     description: 'Search cached bastion resource machines by alias and non-empty name/IP query. Cache-only by default (no owner, network, or MFA). Set refresh=true only when an explicit authoritative refresh is required; reset=true acknowledges a prior reset-required result.',
     timeoutMs: 360000,
@@ -345,7 +367,14 @@ export function createTools(
           sessionId: { type: 'string' },
           sessionStatus: { type: 'string', enum: [...STATUS] },
           recovery: { type: 'string', enum: ['acknowledge-reset', 'connect', 'retry-refresh'] },
-          errorCode: { type: 'string' },
+          errorCode: {
+            type: 'string',
+            enum: [
+              'owner-required', 'alias-not-found', 'alias-busy', 'cancelled', 'timed-out',
+              'remote-closed', 'connect-failed', 'incomplete', 'commit-rejected',
+              'persistence-failed', 'internal-error',
+            ],
+          },
         },
       },
       render(_args, value) {
@@ -355,7 +384,7 @@ export function createTools(
         if (value.status === 'refresh-required') return text(`refresh required (${value.freshness})`)
         if (value.status === 'reset-required') return text('reset required; call again with refresh=true reset=true')
         if (value.status === 'missing') return text(`alias not found: ${value.alias}`)
-        if (value.status === 'invalid') return text('invalid resource query or limit')
+        if (value.status === 'invalid') return text('invalid bastion alias, resource query, or limit')
         return text(`refresh failed: ${value.errorCode ?? 'internal-error'}`)
       },
     },
@@ -370,7 +399,7 @@ export function createTools(
           inventoryMutated: false,
           resetPerformed: false,
           recovery: 'retry-refresh' as const,
-          errorCode: 'owner-required',
+          errorCode: 'owner-required' as const,
         }
       }
       const refresh = gui === undefined
@@ -397,15 +426,15 @@ export function createTools(
         refreshedAt: refresh.inventory?.committedAt,
       }
     },
-  })
+  }))
 
-  const connect = defineTool({
+  const connect = closeParameters(defineTool({
     name: 'sshx_connect',
     description: 'Connect to an exact Agent-selected resource target, normally resolved by sshx_search_assets. Cached shortcuts are revalidated and otherwise use the live host menu. Only SMS prompts the user; never ask the human to choose a resource. Reuses a ready session unless reset is true.',
     timeoutMs: 360000,
     parameters: {
       alias: { type: 'string', required: true, description: 'Bastion alias from sshx_add / sshx_list.' },
-      target: { type: 'string', description: 'Agent-selected host name or IP; resolve deployment targets before connecting.' },
+      target: { type: 'string', required: true, description: 'Exact Agent-selected host name or IP returned by sshx_search_assets.' },
       reset: { type: 'boolean', description: 'Close any ready session and run the two-stage handshake again.' },
     },
     output: {
@@ -453,7 +482,7 @@ export function createTools(
         return { ok: false, alias: args.alias, status: 'closed' as const, error: errorMessage(err) }
       }
     },
-  })
+  }))
 
   const execTool = defineTool({
     name: 'sshx_exec',

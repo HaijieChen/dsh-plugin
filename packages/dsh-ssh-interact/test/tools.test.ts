@@ -324,6 +324,51 @@ describe('createTools', () => {
     expect(result).not.toHaveProperty('screen')
   })
 
+  it('does not advertise connect recovery for unresolved post-refresh searches', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-tools-refresh-unresolved-'))
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
+    const hub = {
+      async refreshInventory(_ownerId: string, alias: string) {
+        const token = store.beginInventoryRefresh(alias)!
+        const committed = store.commitInventory(token, [
+          { name: 'api-east', ip: '10.0.0.1' },
+          { name: 'api-west', ip: '10.0.0.2' },
+        ], { complete: true })
+        if (!committed.ok) throw new Error(committed.reason)
+        return {
+          ok: true as const,
+          kind: 'inventory-refreshed' as const,
+          alias,
+          inventoryMutated: true,
+          resetPerformed: false,
+          session: { sessionId: 's-refresh', status: 'awaiting-host' as const },
+          inventory: {
+            revision: committed.revision,
+            generation: committed.generation,
+            committedAt: committed.committedAt,
+          },
+          recovery: 'connect' as const,
+        }
+      },
+    } as unknown as SessionHub
+    const search = createTools(hub, store).find((tool) => tool.name === 'sshx_search_assets')!
+
+    const ambiguous = await search.execute(
+      { alias: 'b1', query: 'api', refresh: true },
+      runCtx(),
+    ) as Record<string, unknown>
+    const missing = await search.execute(
+      { alias: 'b1', query: 'database', refresh: true },
+      runCtx(),
+    ) as Record<string, unknown>
+
+    expect(ambiguous).toMatchObject({ status: 'ambiguous', source: 'refreshed' })
+    expect(missing).toMatchObject({ status: 'no-match', source: 'refreshed' })
+    expect(ambiguous).not.toHaveProperty('recovery')
+    expect(missing).not.toHaveProperty('recovery')
+  })
+
   it('sshx_add then sshx_list shows alias and keyReady', async () => {
     const { byName, keyPath, store } = setup()
     await byName.sshx_add!.execute(
@@ -332,6 +377,7 @@ describe('createTools', () => {
         host: 'bastion.example',
         user: 'me',
         keyPath,
+        defaultTarget: 'sidebar-only-target',
       },
       runCtx(),
     )
@@ -343,7 +389,9 @@ describe('createTools', () => {
     expect(listed.hosts[0]?.keyReady).toBe(true)
     expect(listed.hosts[0]?.resourceCount).toBe(1)
     expect(listed.hosts[0]).not.toHaveProperty('assets')
+    expect(listed.hosts[0]).not.toHaveProperty('defaultTarget')
     expect(JSON.stringify(listed)).not.toContain('manual-app')
+    expect(JSON.stringify(listed)).not.toContain('sidebar-only-target')
   })
 
   it('sshx_add does not echo passphrase in render text', async () => {
@@ -361,11 +409,16 @@ describe('createTools', () => {
     expect(JSON.stringify(value)).not.toContain('s3cret-pass')
   })
 
-  it('sshx_connect rejects a missing target before owner or network work', async () => {
-    const { byName } = setup()
+  it('sshx_connect rejects missing or blank targets before owner or network work', async () => {
+    const { byName, hub } = setup()
 
     await expect(byName.sshx_connect!.execute({ alias: 'b1' }, ownerlessCtx()))
       .rejects.toThrow(/target|required/i)
+    await expect(byName.sshx_connect!.execute(
+      { alias: 'b1', target: '   ', reset: true },
+      ownerlessCtx(),
+    )).rejects.toThrow(/target|required|non-empty/i)
+    expect(hub.list('owner-a')).toEqual([])
   })
 
   it('sshx_exec whoami stdout contains root', async () => {

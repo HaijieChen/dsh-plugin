@@ -215,7 +215,6 @@ export function createTools(
                 port: { type: 'integer', required: true },
                 user: { type: 'string', required: true },
                 keyReady: { type: 'boolean', required: true },
-                defaultTarget: { type: 'string' },
                 resourceCount: { type: 'integer', required: true },
                 inventoryFreshness: { type: 'string', enum: ['fresh', 'stale', 'unknown'], required: true },
                 inventoryRevision: { type: 'integer' },
@@ -230,8 +229,7 @@ export function createTools(
         const hosts = value.hosts
         if (hosts.length === 0) return text('no hosts configured')
         return text(hosts.map((host) => {
-          const target = host.defaultTarget ? ` target=${host.defaultTarget}` : ''
-          return `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady}${target} resources=${host.resourceCount} inventory=${host.inventoryFreshness}`
+          return `${host.alias} ${host.user}@${host.host}:${host.port} keyReady=${host.keyReady} resources=${host.resourceCount} inventory=${host.inventoryFreshness}`
         }).join('\n'))
       },
     },
@@ -246,7 +244,6 @@ export function createTools(
             port: summary.port,
             user: summary.user,
             keyReady: summary.keyReady,
-            ...(summary.defaultTarget === undefined ? {} : { defaultTarget: summary.defaultTarget }),
             resourceCount: entry.assets?.length ?? 0,
             inventoryFreshness: inventory.freshness,
             ...(inventory.revision === undefined ? {} : { inventoryRevision: inventory.revision }),
@@ -421,7 +418,9 @@ export function createTools(
         resetPerformed: refresh.resetPerformed,
         sessionId: refresh.session?.sessionId,
         sessionStatus: refresh.session?.status,
-        recovery: refresh.recovery,
+        ...(searched.status === 'unique' && searched.resolvedTarget !== undefined
+          ? { recovery: refresh.recovery }
+          : {}),
         inventoryRevision: refresh.inventory?.revision ?? searched.inventoryRevision,
         refreshedAt: refresh.inventory?.committedAt,
       }
@@ -463,17 +462,19 @@ export function createTools(
       },
     },
     async execute(args, exec) {
+      const target = args.target.trim()
+      if (target === '') throw new ToolArgsError(['args.target must be a non-empty string'])
       try {
         const ownerId = requireOwner(exec)
         if (gui !== undefined) {
           return await gui.connect(ownerId, args.alias, {
-            target: args.target,
+            target,
             reset: args.reset,
             signal: exec.signal,
           })
         }
         return await hub.connect(ownerId, args.alias, {
-          target: args.target,
+          target,
           reset: args.reset,
           signal: exec.signal,
           agent: exec.agent,

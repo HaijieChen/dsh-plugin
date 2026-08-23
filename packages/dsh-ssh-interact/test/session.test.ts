@@ -1255,6 +1255,26 @@ describe('SessionHub', () => {
     expect(seen).toEqual([agent])
   })
 
+  it('preserves a ready alias session during refresh preflight after gateway edits', async () => {
+    const ask = queuedAsk(['123456'])
+    const store = tempStore()
+    const hub = makeHub(ask, { store })
+    const ready = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    store.upsert({ alias: 'b1', host: 'changed.example', user: 'me' })
+
+    const result = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(result).toMatchObject({
+      ok: false,
+      kind: 'reset-required',
+      resetPerformed: false,
+      session: { sessionId: ready.sessionId, status: 'ready' },
+    })
+    expect(hub.list(OWNER)).toEqual([
+      expect.objectContaining({ sessionId: ready.sessionId, alias: 'b1', status: 'ready' }),
+    ])
+  })
+
   it('preflights refresh reset without touching ready sessions and resets only the acknowledged alias', async () => {
     const store = tempStore()
     const keyPath = store.find('b1')!.keyPath

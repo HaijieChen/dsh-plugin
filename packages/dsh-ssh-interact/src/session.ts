@@ -162,10 +162,7 @@ export class SessionHub {
     alias: string,
     options?: { reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<InventoryRefreshResult> {
-    const currentHost = this.store.find(alias)
-    const ready = currentHost === undefined
-      ? undefined
-      : this.findCurrentLive(ownerId, currentHost)
+    const ready = this.findLive(ownerId, alias)
     if (ready?.status === 'ready' && options?.reset !== true) {
       return {
         ok: false,

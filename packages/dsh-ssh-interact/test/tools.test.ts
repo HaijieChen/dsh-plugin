@@ -92,6 +92,7 @@ describe('createTools', () => {
       'sshx_close',
     ])
     expect(byName.sshx_connect?.timeoutMs).toBe(360000)
+    expect(byName.sshx_search_assets?.timeoutMs).toBe(600000)
     expect(byName.sshx_search_assets?.parameters).toMatchObject({ additionalProperties: false })
     expect(byName.sshx_connect?.parameters).toMatchObject({
       additionalProperties: false,
@@ -187,6 +188,7 @@ describe('createTools', () => {
     const invalidAlias = await search.execute({ alias: 'bad alias', query: 'app' }, ownerlessCtx()) as Record<string, unknown>
     const missing = await search.execute({ alias: 'missing', query: 'app' }, ownerlessCtx()) as Record<string, unknown>
     const manual = await search.execute({ alias: 'legacy', query: 'legacy-app' }, ownerlessCtx()) as Record<string, unknown>
+    const partialManual = await search.execute({ alias: 'legacy', query: 'legacy-' }, ownerlessCtx()) as Record<string, unknown>
 
     expect(invalid).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
     expect(invalidBeforeAlias).toEqual(expect.objectContaining({ status: 'invalid', fullMatchCount: 0 }))
@@ -198,6 +200,12 @@ describe('createTools', () => {
       fullMatchCount: 1,
       resolvedTarget: '10.0.0.8',
     }))
+    expect(partialManual).toEqual(expect.objectContaining({
+      status: 'refresh-required',
+      freshness: 'unknown',
+      fullMatchCount: 1,
+    }))
+    expect(partialManual).not.toHaveProperty('resolvedTarget')
   })
 
   it('marks an expired authoritative inventory as refresh-required without network access', async () => {

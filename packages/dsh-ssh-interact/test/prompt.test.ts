@@ -148,9 +148,15 @@ describe('parseGateShellMenuPage', () => {
     })
   })
 
-  it('rejects non-canonical or over-limit progress', () => {
+  it('rejects non-canonical, over-limit, or polluted progress', () => {
     expect(parseGateShellMenuPage('GateShell\n  001: host 10.0.0.1:22 ssh root\n01/41, name-asc').recognized).toBe(false)
     expect(parseGateShellMenuPage('GateShell\n  001: host 10.0.0.1:22 ssh root\n1/10001, name-asc').recognized).toBe(false)
+    expect(parseGateShellMenuPage([
+      'GateShell',
+      '  001: host 10.0.0.1:22 ssh root',
+      '  10001: hidden 10.0.0.2:22 ssh root',
+      '1/1, name-asc',
+    ].join('\n'))).toEqual(expect.objectContaining({ recognized: false }))
   })
 })
 

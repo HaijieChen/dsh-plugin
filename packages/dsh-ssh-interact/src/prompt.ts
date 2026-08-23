@@ -69,12 +69,16 @@ export function parseGateShellMenuPage(
 ): GateShellMenuPage {
   const frame = latestTerminalFrame(text)
   const rows: GateShellMenuRow[] = []
+  let invalidRow = false
   for (const line of frame.split(/\r?\n/)) {
     const match = GATESHELL_ROW_RE.exec(line)
     if (!match) continue
     const menuIndex = match[1]!
     const index = Number(menuIndex)
-    if (!Number.isSafeInteger(index) || index <= 0 || index > MAX_DISCOVERY_ROWS) continue
+    if (!Number.isSafeInteger(index) || index <= 0 || index > MAX_DISCOVERY_ROWS) {
+      invalidRow = true
+      continue
+    }
     rows.push({
       index,
       menuIndex,
@@ -85,7 +89,7 @@ export function parseGateShellMenuPage(
   }
 
   const statusMatch = GATESHELL_STATUS_RE.exec(frame)
-  if (!statusMatch) return { recognized: false, rows }
+  if (!statusMatch || invalidRow) return { recognized: false, rows }
   const selected = Number(statusMatch[1])
   const total = Number(statusMatch[2])
   const sort = statusMatch[3]!.toLowerCase()

@@ -557,12 +557,12 @@ describe('SessionHub', () => {
       alias: 'b1',
       inventoryMutated: false,
       resetPerformed: false,
-      session: { sessionId: 's1', status: 'awaiting-host' },
       recovery: 'retry-refresh',
       errorCode: 'incomplete',
     })
     expect('screen' in result).toBe(false)
     expect(pageDowns).toBe(2)
+    expect(hub.list(OWNER)).toEqual([])
     expect(store.find('b1')?.assets).toBeUndefined()
   })
 
@@ -633,8 +633,47 @@ describe('SessionHub', () => {
     const result = await hub.refreshInventory(OWNER, 'b1')
 
     expect(result).toMatchObject({ ok: false, errorCode: 'incomplete', inventoryMutated: false })
+    expect(result).not.toHaveProperty('session')
     expect(pageDowns).toBe(1)
+    expect(hub.list(OWNER)).toEqual([])
     expect(store.find('b1')?.assets).toBeUndefined()
+  })
+
+  it('retries failed pagination from a newly opened first page', async () => {
+    let opens = 0
+    const makeIo = (complete: boolean): SessionIo => {
+      let buffer = [
+        'GateShell',
+        'Jump: Use ":{number}<Enter>" to jump to line {number}.',
+        '  001: first 10.0.0.1:22 ssh root',
+        complete ? '1/1, name-asc' : '1/2, name-asc',
+      ].join('\n')
+      return {
+        write(data) {
+          if (data !== 'p') return
+          buffer += complete
+            ? '\u001b[H\u001b[J  001: first 10.0.0.1:22 ssh root\n1/1, name-asc'
+            : '\u001b[H\u001b[J  001: first 10.0.0.1:22 ssh root\n1/2, name-asc'
+        },
+        readSince(offset) { return buffer.slice(offset) },
+        close() {},
+      }
+    }
+    const store = tempStore()
+    const hub = makeHub(queuedAsk([]), {
+      store,
+      openIo: async () => makeIo(++opens > 1),
+      execTimeoutMs: 500,
+      menuSettleMs: 20,
+      waitSliceMs: 5,
+    })
+
+    const failed = await hub.refreshInventory(OWNER, 'b1')
+    const retried = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(failed).toMatchObject({ ok: false, recovery: 'retry-refresh' })
+    expect(retried).toMatchObject({ ok: true, kind: 'inventory-refreshed' })
+    expect(opens).toBe(2)
   })
 
   it('enforces the four-MiB discovery transcript budget before paging', async () => {
@@ -946,6 +985,57 @@ describe('SessionHub', () => {
       target: 'test-enapi',
       status: 'ready',
     }))
+  })
+
+  it('does not reuse a ready PTY after the alias is deleted and recreated', async () => {
+    const ask = queuedAsk(['123456', '123456'])
+    const store = tempStore()
+    let opens = 0
+    const hub = makeHub(ask, {
+      store,
+      openIo: async () => { opens++; return scriptedIo() },
+    })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    const old = store.find('b1')!
+    store.remove('b1')
+    store.upsert({
+      alias: 'b1',
+      host: old.host,
+      port: old.port,
+      user: old.user,
+      keyPath: old.keyPath,
+    })
+
+    const second = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+
+    expect(second.ok).toBe(true)
+    expect(second.sessionId).not.toBe(first.sessionId)
+    expect(opens).toBe(2)
+    expect(ask.smsCalls).toBe(2)
+    expect(hub.list(OWNER)).toEqual([
+      expect.objectContaining({ sessionId: second.sessionId, status: 'ready' }),
+    ])
+  })
+
+  it('does not use a mutable manual hint to equate a ready PTY with another IP', async () => {
+    const ask = queuedAsk(['123456'])
+    const store = tempStore()
+    const hub = makeHub(ask, { store })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    store.addAsset('b1', { name: 'test-enapi', ip: '10.0.0.99' })
+    const token = store.beginInventoryRefresh('b1')!
+    store.commitInventory(token, [{ name: 'other', ip: '10.0.0.2' }], { complete: true })
+
+    const second = await hub.connect(OWNER, 'b1', { target: '10.0.0.99' })
+
+    expect(second).toMatchObject({
+      ok: false,
+      sessionId: first.sessionId,
+      target: 'test-enapi',
+      status: 'ready',
+    })
+    expect(second.error).toContain('reset=true')
+    expect(ask.smsCalls).toBe(1)
   })
 
   it('reset true asks SMS again', async () => {

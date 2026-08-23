@@ -10,7 +10,7 @@ import {
   type HostMenuRow,
 } from './prompt.ts'
 import { openPtySession } from './pty.ts'
-import { normalizeIpv4, searchResources } from './resource-search.ts'
+import { normalizeIpv4 } from './resource-search.ts'
 import { DEFAULT_INVENTORY_TTL_MS, expandHome, type ConfigStore } from './store.ts'
 import { authorizedLoginUsername } from './target.ts'
 import type { BastionAsset, InteractHost, SessionStatus } from './types.ts'
@@ -75,8 +75,11 @@ interface SessionRecord {
   sessionId: string
   ownerId: OwnerId
   alias: string
+  hostIdentity: string
   status: SessionStatus
   target?: string
+  targetName?: string
+  targetIp?: string
   lastError?: string
   io: SessionIo
   lastUsed: number
@@ -155,7 +158,10 @@ export class SessionHub {
     alias: string,
     options?: { reset?: boolean; signal?: AbortSignal; agent?: AskAgent; ask?: AskUser },
   ): Promise<InventoryRefreshResult> {
-    const ready = this.findLive(ownerId, alias)
+    const currentHost = this.store.find(alias)
+    const ready = currentHost === undefined
+      ? undefined
+      : this.findCurrentLive(ownerId, currentHost)
     if (ready?.status === 'ready' && options?.reset !== true) {
       return {
         ok: false,
@@ -210,28 +216,29 @@ export class SessionHub {
       ? undefined
       : { sessionId: session.sessionId, status: session.status }
     if (session?.inventoryComplete !== true || session.inventoryAssets === undefined) {
+      const errorCode = classifyRefreshFailure(connected, session !== undefined, options?.signal)
+      if (session !== undefined) this.drop(session, 'inventory refresh failed')
       return {
         ok: false,
         kind: 'refresh-failed',
         alias,
         inventoryMutated: false,
         resetPerformed,
-        ...(sessionInfo === undefined ? {} : { session: sessionInfo }),
         recovery: 'retry-refresh',
-        errorCode: classifyRefreshFailure(connected, session !== undefined, options?.signal),
+        errorCode,
       }
     }
 
     try {
       const committed = this.store.commitInventory(token, session.inventoryAssets, { complete: true })
       if (!committed.ok) {
+        this.drop(session, 'inventory refresh commit rejected')
         return {
           ok: false,
           kind: 'refresh-failed',
           alias,
           inventoryMutated: false,
           resetPerformed,
-          session: sessionInfo,
           recovery: 'retry-refresh',
           errorCode: 'commit-rejected',
         }
@@ -254,13 +261,13 @@ export class SessionHub {
         recovery: 'connect',
       }
     } catch {
+      this.drop(session, 'inventory refresh persistence failed')
       return {
         ok: false,
         kind: 'refresh-failed',
         alias,
         inventoryMutated: false,
         resetPerformed,
-        session: sessionInfo,
         recovery: 'retry-refresh',
         errorCode: 'persistence-failed',
       }
@@ -278,13 +285,13 @@ export class SessionHub {
     const lockKey = this.lockKey(ownerId, alias)
 
     if (!options?.reset) {
-      const existing = this.findLive(ownerId, alias)
+      const existing = this.findCurrentLive(ownerId, host)
       if (existing?.status === 'ready') {
         const requestedTarget = options?.target?.trim()
         if (
           requestedTarget !== undefined
           && requestedTarget !== ''
-          && !sameResourceTarget(existing.target, requestedTarget, host.assets ?? [])
+          && !sameResourceTarget(existing, requestedTarget)
         ) {
           return {
             ok: false,
@@ -309,7 +316,7 @@ export class SessionHub {
     if (options?.reset) this.close(ownerId, { alias })
 
     if (!options?.reset) {
-      const existing = this.findLive(ownerId, alias)
+      const existing = this.findCurrentLive(ownerId, host)
       if (existing) {
         this.locks.add(lockKey)
         try {
@@ -346,12 +353,17 @@ export class SessionHub {
         io = await this.openIo(host, { ...options, kiAsked })
         directTarget = undefined
       }
+      const directAsset = directTarget === undefined
+        ? undefined
+        : host.assets?.find((asset) => asset.provenance === 'discovered' && normalizeIpv4(asset.ip ?? '') === directTarget)
       session = {
         sessionId,
         ownerId,
         alias,
+        hostIdentity: connectionIdentity(host),
         status: 'connecting',
-        ...(directTarget === undefined ? {} : { target: directTarget }),
+        ...(directTarget === undefined ? {} : { target: directTarget, targetIp: directTarget }),
+        ...(directAsset === undefined ? {} : { targetName: directAsset.name.trim() }),
         io,
         lastUsed: this.now(),
         readOffset: 0,
@@ -625,6 +637,8 @@ export class SessionHub {
         const hit = settled.hits[0]!
         const answer = hit.index
         session.target = hit.name
+        session.targetName = hit.name.trim()
+        session.targetIp = hit.ip === undefined ? undefined : normalizeIpv4(hit.ip)
         consumed = menuEnd
         session.handshakeConsumed = consumed
         if (isGateShellMenu(menuScreen) && /^\d+$/.test(answer)) {
@@ -852,6 +866,14 @@ export class SessionHub {
     }
   }
 
+  private findCurrentLive(ownerId: OwnerId, host: InteractHost): SessionRecord | undefined {
+    const session = this.findLive(ownerId, host.alias)
+    if (session === undefined) return undefined
+    if (session.hostIdentity === connectionIdentity(host)) return session
+    this.drop(session, 'bastion configuration changed')
+    return undefined
+  }
+
   private resolveOne(ownerId: OwnerId, ref: { alias?: string; sessionId?: string }): SessionRecord | undefined {
     if (ref.sessionId !== undefined) {
       const session = this.sessions.get(ref.sessionId)
@@ -911,25 +933,17 @@ function toConnectResult(session: SessionRecord, ok: boolean): ConnectResult {
   return result
 }
 
-function sameResourceTarget(
-  connectedTarget: string | undefined,
-  requestedTarget: string,
-  assets: readonly BastionAsset[],
-): boolean {
-  if (connectedTarget === undefined) return false
-  const connected = connectedTarget.trim()
+function sameResourceTarget(session: SessionRecord, requestedTarget: string): boolean {
   const requested = requestedTarget.trim()
-  if (connected.toLowerCase() === requested.toLowerCase()) return true
+  const requestedIp = normalizeIpv4(requested)
+  if (requestedIp !== undefined) return session.targetIp === requestedIp
+  const requestedName = requested.toLowerCase()
+  return session.targetName?.toLowerCase() === requestedName
+    || (session.targetName === undefined && session.target?.trim().toLowerCase() === requestedName)
+}
 
-  const connectedMatch = searchResources(assets, connected)
-  const requestedMatch = searchResources(assets, requested)
-  if (connectedMatch.state !== 'unique' || requestedMatch.state !== 'unique') return false
-  const connectedCandidate = connectedMatch.matches[0]!.candidate
-  const requestedCandidate = requestedMatch.matches[0]!.candidate
-  const connectedIp = connectedCandidate.ip === undefined ? undefined : normalizeIpv4(connectedCandidate.ip)
-  const requestedIp = requestedCandidate.ip === undefined ? undefined : normalizeIpv4(requestedCandidate.ip)
-  if (connectedIp !== undefined || requestedIp !== undefined) return connectedIp === requestedIp
-  return connectedCandidate.name.trim().toLowerCase() === requestedCandidate.name.trim().toLowerCase()
+function connectionIdentity(host: InteractHost): string {
+  return [host.incarnation ?? '', host.host, host.port, host.user].join('\u0000')
 }
 
 function classifyRefreshFailure(

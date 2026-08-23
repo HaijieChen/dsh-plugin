@@ -146,6 +146,25 @@ describe('transactional inventory store', () => {
     expect(fx.store.inventorySnapshot('b1', 0).status.freshness).toBe('unknown')
   })
 
+  it('invalidates discovered authority when gateway identity changes but preserves manual hints', () => {
+    const fx = fixture(1_000)
+    fx.store.upsert({ alias: 'b1', host: 'one.example', user: 'me' })
+    fx.store.addAsset('b1', { name: 'manual', ip: '10.0.0.9' })
+    const token = fx.store.beginInventoryRefresh('b1')!
+    fx.store.commitInventory(token, [{ name: 'fresh', ip: '10.0.0.1' }], { complete: true })
+    expect(fx.store.inventorySnapshot('b1', 10_000).status.freshness).toBe('fresh')
+
+    fx.store.setDefaultTarget('b1', 'manual')
+    expect(fx.store.inventorySnapshot('b1', 10_000).status.freshness).toBe('fresh')
+    fx.store.upsert({ alias: 'b1', host: 'two.example', user: 'me' })
+
+    expect(fx.store.find('b1')?.assets).toEqual([
+      { name: 'manual', ip: '10.0.0.9', provenance: 'operator-managed' },
+    ])
+    expect(fx.store.find('b1')?.inventory).toBeUndefined()
+    expect(fx.store.inventorySnapshot('b1', 10_000).status.freshness).toBe('unknown')
+  })
+
   it('rejects incomplete, empty, stale-generation, and changed-host commits without replacement', () => {
     const { path, store } = fixture()
     store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me' })
@@ -172,7 +191,7 @@ describe('transactional inventory store', () => {
     store.upsert({ alias: 'b1', host: 'changed.example', user: 'me' })
     expect(store.commitInventory(changed, [{ name: 'wrong', ip: '10.0.0.5' }], { complete: true }))
       .toEqual({ ok: false, reason: 'config-changed' })
-    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['manual', 'new'])
+    expect(store.find('b1')?.assets?.map((asset) => asset.name)).toEqual(['manual'])
   })
 
   it('rejects an alias incarnation after delete and recreate', () => {

@@ -109,11 +109,14 @@ export class ConfigStore {
     const file = this.read()
     const index = file.hosts.findIndex((entry) => entry.alias === input.alias)
     const existing = index >= 0 ? file.hosts[index] : undefined
+    const port = input.port ?? DEFAULT_PORT
+    const connectionChanged = existing !== undefined
+      && (existing.host !== input.host || existing.port !== port || existing.user !== input.user)
     const ts = this.now()
     const entry: InteractHost = {
       alias: input.alias,
       host: input.host,
-      port: input.port ?? DEFAULT_PORT,
+      port,
       user: input.user,
       incarnation: existing?.incarnation ?? randomUUID(),
       configRevision: existing === undefined ? 1 : (existing.configRevision ?? 1) + 1,
@@ -126,8 +129,11 @@ export class ConfigStore {
     if (passphrase !== undefined && passphrase !== '') entry.passphrase = passphrase
     const defaultTarget = input.defaultTarget !== undefined ? input.defaultTarget : existing?.defaultTarget
     if (defaultTarget !== undefined && defaultTarget !== '') entry.defaultTarget = defaultTarget
-    if (existing?.assets !== undefined && existing.assets.length > 0) entry.assets = existing.assets
-    if (existing?.inventory !== undefined) entry.inventory = existing.inventory
+    const retainedAssets = connectionChanged
+      ? existing?.assets?.filter((asset) => asset.provenance === 'operator-managed' || asset.provenance === 'legacy-preserved')
+      : existing?.assets
+    if (retainedAssets !== undefined && retainedAssets.length > 0) entry.assets = retainedAssets
+    if (!connectionChanged && existing?.inventory !== undefined) entry.inventory = existing.inventory
 
     if (index >= 0) file.hosts[index] = entry
     else file.hosts.push(entry)

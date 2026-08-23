@@ -1,3 +1,5 @@
+import type { BastionAsset, InventoryMetadata } from '../types.ts'
+
 export interface HostSummary {
   alias: string
   host: string
@@ -7,18 +9,8 @@ export interface HostSummary {
   keyReady: boolean
   hasPassphrase: boolean
   defaultTarget?: string
-  assets?: Array<{
-    name: string
-    ip?: string
-    index?: string
-    provenance?: 'operator-managed' | 'discovered' | 'observed' | 'legacy-preserved'
-  }>
-  inventory?: {
-    revision: number
-    refreshGeneration: number
-    committedGeneration?: number
-    committedAt?: number
-  }
+  assets?: BastionAsset[]
+  inventory?: InventoryMetadata
   createdAt: number
   updatedAt: number
 }

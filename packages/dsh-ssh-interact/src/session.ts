@@ -670,8 +670,10 @@ export class SessionHub {
     let expectedSort: string | undefined
     let screen = session.io.readSince(consumed)
     let lastLength = screen.length
+    let screenBytes = Buffer.byteLength(screen)
     let stableSince = Date.now()
     let processedLength = -1
+    let pageStart = 0
     let pageWrites = 0
     let awaiting: { coverageSize: number; screenLength: number; challenge: boolean } | undefined
 
@@ -681,15 +683,17 @@ export class SessionHub {
       hits: [] as HostMenuRow[],
       inventoryComplete,
     })
+    if (screenBytes > MAX_DISCOVERY_BYTES) return result(false)
 
     while (Date.now() < deadline) {
       if (signal?.aborted) throw abortError(signal)
-      screen = session.io.readSince(consumed)
-      if (Buffer.byteLength(screen) > MAX_DISCOVERY_BYTES) return result(false)
-
+      const next = session.io.readSince(consumed)
       const now = Date.now()
-      if (screen.length !== lastLength) {
+      if (next.length !== lastLength) {
+        screen = next
         lastLength = screen.length
+        screenBytes = Buffer.byteLength(screen)
+        if (screenBytes > MAX_DISCOVERY_BYTES) return result(false)
         stableSince = now
       } else if (
         screen.trim() !== ''
@@ -697,7 +701,7 @@ export class SessionHub {
         && now - stableSince >= this.menuSettleMs
       ) {
         processedLength = screen.length
-        const page = parseGateShellMenuPage(screen)
+        const page = parseGateShellMenuPage(screen.slice(pageStart), { framingKnown: pageStart > 0 })
         if (!page.recognized || page.status === undefined) return result(false)
         if (expectedTotal === undefined) {
           expectedTotal = page.status.total
@@ -729,6 +733,7 @@ export class SessionHub {
           screenLength: screen.length,
           challenge: complete,
         }
+        pageStart = screen.length
         session.io.write('p')
         pageWrites++
       }
@@ -893,11 +898,7 @@ function fail(alias: string, error: string, sessionId?: string): ConnectResult {
 }
 
 function hasFullCoverage(rows: Map<number, GateShellMenuRow>, total: number): boolean {
-  if (rows.size !== total) return false
-  for (let index = 1; index <= total; index++) {
-    if (!rows.has(index)) return false
-  }
-  return true
+  return rows.size === total
 }
 
 function isGateShellMenu(screen: string): boolean {
@@ -933,12 +934,18 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       reject(abortError(signal))
       return
     }
-    const timer = setTimeout(resolve, ms)
-    if (!signal) return
+    if (!signal) {
+      setTimeout(resolve, ms)
+      return
+    }
     const onAbort = () => {
       clearTimeout(timer)
       reject(abortError(signal))
     }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
     signal.addEventListener('abort', onAbort, { once: true })
   })
 }

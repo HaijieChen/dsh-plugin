@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeIpv4, searchResources } from '../src/resource-search.ts'
+import { isValidResourceQuery, normalizeIpv4, searchResources } from '../src/resource-search.ts'
 
 interface Candidate {
   id: string
@@ -75,6 +75,11 @@ describe('searchResources', () => {
   })
 
   it('rejects empty, numeric-only, and malformed full IPv4 queries', () => {
+    expect(isValidResourceQuery('app')).toBe(true)
+    expect(isValidResourceQuery('10.20.32.1')).toBe(true)
+    expect(isValidResourceQuery('')).toBe(false)
+    expect(isValidResourceQuery('24')).toBe(false)
+    expect(isValidResourceQuery('999.0.0.1')).toBe(false)
     expect(searchResources(candidates, '', { key }).state).toBe('invalid')
     expect(searchResources(candidates, '24', { key }).state).toBe('invalid')
     expect(searchResources(candidates, '999.0.0.1', { key }).state).toBe('invalid')

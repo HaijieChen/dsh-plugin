@@ -134,6 +134,20 @@ describe('parseGateShellMenuPage', () => {
     expect(parseGateShellMenuPage(screen).rows.map((row) => row.index)).toEqual([2, 3])
   })
 
+  it('parses an incremental page after GateShell framing was already established', () => {
+    const page = [
+      '\u001b[H\u001b[J',
+      '  003: third 10.0.0.3:22 ssh root',
+      '3/3, name-asc',
+    ].join('\n')
+
+    expect(parseGateShellMenuPage(page, { framingKnown: true })).toEqual({
+      recognized: true,
+      status: { selected: 3, total: 3, sort: 'name-asc' },
+      rows: [expect.objectContaining({ index: 3, name: 'third', ip: '10.0.0.3' })],
+    })
+  })
+
   it('rejects non-canonical or over-limit progress', () => {
     expect(parseGateShellMenuPage('GateShell\n  001: host 10.0.0.1:22 ssh root\n01/41, name-asc').recognized).toBe(false)
     expect(parseGateShellMenuPage('GateShell\n  001: host 10.0.0.1:22 ssh root\n1/10001, name-asc').recognized).toBe(false)

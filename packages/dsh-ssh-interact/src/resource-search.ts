@@ -53,16 +53,20 @@ export function normalizeIpv4(value: string): string | undefined {
   return normalized.join('.')
 }
 
+export function isValidResourceQuery(query: string): boolean {
+  const needle = query.trim()
+  return needle !== ''
+    && !NUMERIC_RE.test(needle)
+    && (!FULL_IPV4_SHAPE_RE.test(needle) || normalizeIpv4(needle) !== undefined)
+}
+
 export function searchResources<T extends ResourceCandidate>(
   candidates: readonly T[],
   query: string,
   options: ResourceSearchOptions<T> = {},
 ): ResourceSearchResult<T> {
   const needle = query.trim()
-  const invalid = needle === ''
-    || NUMERIC_RE.test(needle)
-    || (FULL_IPV4_SHAPE_RE.test(needle) && normalizeIpv4(needle) === undefined)
-  if (invalid) return emptyResult(needle, 'invalid')
+  if (!isValidResourceQuery(needle)) return emptyResult(needle, 'invalid')
 
   const loweredNeedle = needle.toLowerCase()
   const queryIp = normalizeIpv4(needle)

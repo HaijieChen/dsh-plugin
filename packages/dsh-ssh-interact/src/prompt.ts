@@ -63,7 +63,10 @@ function latestTerminalFrame(text: string): string {
   return normalizeTerminalText(text.slice(offset))
 }
 
-export function parseGateShellMenuPage(text: string): GateShellMenuPage {
+export function parseGateShellMenuPage(
+  text: string,
+  options: { framingKnown?: boolean } = {},
+): GateShellMenuPage {
   const frame = latestTerminalFrame(text)
   const rows: GateShellMenuRow[] = []
   for (const line of frame.split(/\r?\n/)) {
@@ -92,7 +95,8 @@ export function parseGateShellMenuPage(text: string): GateShellMenuPage {
     || selected > total
     || total > MAX_DISCOVERY_ROWS
   ) return { recognized: false, rows }
-  const framing = /GateShell|Jump:\s*Use\s+":\{number\}/i.test(normalizeTerminalText(text))
+  const framing = options.framingKnown === true
+    || /GateShell|Jump:\s*Use\s+":\{number\}/i.test(normalizeTerminalText(text))
   if (!framing || rows.length === 0 || detectShellPrompt(frame)) return { recognized: false, rows }
   return { recognized: true, status: { selected, total, sort }, rows }
 }

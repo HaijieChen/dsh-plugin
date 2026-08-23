@@ -1,10 +1,15 @@
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { GuiConnect } from './gui-connect.ts'
-import { searchResources, type ResourceMatchReason } from './resource-search.ts'
+import {
+  isValidResourceQuery,
+  searchResources,
+  type ResourceMatchReason,
+  type ResourceSearchState,
+} from './resource-search.ts'
 import type { InventoryRefreshResult, SessionHub } from './session.ts'
-import { DEFAULT_INVENTORY_TTL_MS, type ConfigStore } from './store.ts'
-import type { AssetProvenance } from './types.ts'
+import { DEFAULT_INVENTORY_TTL_MS, type ConfigStore, type InventoryStatus } from './store.ts'
+import type { AssetProvenance, SessionStatus } from './types.ts'
 
 const STATUS = ['connecting', 'awaiting-sms', 'awaiting-host', 'ready', 'closed'] as const
 
@@ -37,13 +42,9 @@ function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T)
   return result
 }
 
-type AssetSearchStatus =
-  | 'invalid'
+type AssetSearchStatus = ResourceSearchState
   | 'missing'
   | 'refresh-required'
-  | 'no-match'
-  | 'unique'
-  | 'ambiguous'
   | 'reset-required'
   | 'refresh-failed'
 
@@ -59,7 +60,7 @@ interface AssetSearchOutput {
   source: 'cache' | 'refreshed'
   alias: string
   query: string
-  freshness: 'fresh' | 'stale' | 'unknown'
+  freshness: InventoryStatus['freshness']
   fullMatchCount: number
   candidates: AssetSearchCandidate[]
   resolvedTarget?: string
@@ -68,8 +69,8 @@ interface AssetSearchOutput {
   inventoryMutated?: boolean
   resetPerformed?: boolean
   sessionId?: string
-  sessionStatus?: 'connecting' | 'awaiting-sms' | 'awaiting-host' | 'ready' | 'closed'
-  recovery?: 'acknowledge-reset' | 'connect' | 'retry-refresh'
+  sessionStatus?: SessionStatus
+  recovery?: InventoryRefreshResult['recovery']
   errorCode?: string
 }
 
@@ -90,7 +91,7 @@ function cachedAssetSearch(
     candidates: [] as AssetSearchCandidate[],
   }
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 50) return { ...base, status: 'invalid' }
-  if (searchResources([], query, { limit }).state === 'invalid') return { ...base, status: 'invalid' }
+  if (!isValidResourceQuery(query)) return { ...base, status: 'invalid' }
 
   const snapshot = store.inventorySnapshot(alias, ttlMs)
   if (snapshot.host === undefined) return { ...base, status: 'missing' }
@@ -107,15 +108,13 @@ function cachedAssetSearch(
     if (candidate.ip !== undefined) mapped.ip = candidate.ip
     return mapped
   })
-  const common: AssetSearchOutput = {
+  const common = {
     ...base,
     freshness: snapshot.status.freshness,
     fullMatchCount: result.fullMatchCount,
     candidates,
     ...(snapshot.status.revision === undefined ? {} : { inventoryRevision: snapshot.status.revision }),
-    status: 'invalid',
   }
-  if (result.state === 'invalid') return common
   if (snapshot.status.freshness !== 'fresh') return { ...common, status: 'refresh-required' }
   if (result.state === 'no-match') return { ...common, status: 'no-match' }
   if (result.state === 'ambiguous') return { ...common, status: 'ambiguous' }

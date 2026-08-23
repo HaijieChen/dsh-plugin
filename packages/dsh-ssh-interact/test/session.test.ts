@@ -1,7 +1,7 @@
 import { mkdtempSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfigStore } from '../src/store.ts'
 import type { AskUser, SessionIo } from '../src/session.ts'
 import { SessionHub } from '../src/session.ts'
@@ -870,6 +870,31 @@ describe('SessionHub', () => {
     const later = await hub.read(OWNER, { alias: 'b1' })
     expect(later.ok).toBe(true)
     expect(later.stdout).toBe('')
+  })
+
+  it('removes each resolved poll sleep abort listener', async () => {
+    const ac = new AbortController()
+    const add = vi.spyOn(ac.signal, 'addEventListener')
+    const remove = vi.spyOn(ac.signal, 'removeEventListener')
+    let buffer = ''
+    const io: SessionIo = {
+      write(data) {
+        if (data === '123456\n') buffer += '\n[1] test-enapi 115.227.41.21\n请选择主机:'
+        if (data === '1\n') buffer += '\nme@web:~$ '
+      },
+      readSince(offset) { return buffer.slice(offset) },
+      close() {},
+    }
+    const hub = makeHub(queuedAsk(['123456']), { openIo: async () => io })
+    setTimeout(() => { buffer = '请输入短信验证码:' }, 10)
+
+    const result = await hub.connect(OWNER, 'b1', { target: 'test-enapi', signal: ac.signal })
+
+    const added = add.mock.calls.filter(([type]) => type === 'abort').length
+    const removed = remove.mock.calls.filter(([type]) => type === 'abort').length
+    expect(result.ok).toBe(true)
+    expect(added).toBeGreaterThan(0)
+    expect(removed).toBe(added)
   })
 
   it('forwards connect abort signal to openIo', async () => {

@@ -23,7 +23,7 @@ const ALIAS_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/
 const DEFAULT_PORT = 60022
 const DEFAULT_PATH = '~/.dsh/dsh-ssh-interact.json'
 export const DEFAULT_INVENTORY_TTL_MS = 24 * 60 * 60_000
-const MAX_INVENTORY_TTL_MS = 365 * 24 * 60 * 60_000
+export const MAX_INVENTORY_TTL_MS = 365 * 24 * 60 * 60_000
 const PROVENANCE = new Set<AssetProvenance>([
   'operator-managed',
   'discovered',
@@ -215,10 +215,6 @@ export class ConfigStore {
     return { ok: true, revision, generation: token.generation, committedAt }
   }
 
-  inventoryStatus(alias: string, ttlMs: number): InventoryStatus {
-    return this.inventorySnapshot(alias, ttlMs).status
-  }
-
   inventorySnapshot(alias: string, ttlMs: number): {
     host?: InteractHost
     status: InventoryStatus
@@ -407,28 +403,46 @@ function mergeAssets(existing: BastionAsset[], incoming: BastionAsset[]): Bastio
   return [...byKey.values()]
 }
 
+interface MatchBucket {
+  count: number
+  onlyIndex: number
+}
+
+function addMatch(map: Map<string, MatchBucket>, key: string, index: number): void {
+  const bucket = map.get(key)
+  if (bucket === undefined) map.set(key, { count: 1, onlyIndex: index })
+  else bucket.count++
+}
+
 function mergeAuthoritative(preserved: BastionAsset[], discovered: BastionAsset[]): BastionAsset[] {
   const result = preserved.map((asset) => normalizeAsset(asset))
   const incoming = mergeAssets([], discovered)
+  const byIp = new Map<string, MatchBucket>()
+  const byName = new Map<string, MatchBucket>()
+  const byNameWithoutIp = new Map<string, MatchBucket>()
   const consumed = new Set<number>()
+
+  for (const [index, asset] of incoming.entries()) {
+    const name = asset.name.trim().toLowerCase()
+    const ip = asset.ip === undefined ? undefined : normalizeIpv4(asset.ip)
+    addMatch(byName, name, index)
+    if (ip === undefined) addMatch(byNameWithoutIp, name, index)
+    else addMatch(byIp, ip, index)
+  }
 
   for (const [preservedIndex, asset] of result.entries()) {
     const ip = asset.ip === undefined ? undefined : normalizeIpv4(asset.ip)
     const name = asset.name.trim().toLowerCase()
-    const matches = incoming
-      .map((candidate, index) => ({ candidate, index }))
-      .filter(({ candidate }) => {
-        const candidateIp = candidate.ip === undefined ? undefined : normalizeIpv4(candidate.ip)
-        return ip !== undefined && candidateIp !== undefined
-          ? ip === candidateIp
-          : name === candidate.name.trim().toLowerCase()
-      })
-    if (matches.length !== 1) continue
-    const match = matches[0]!
-    if (asset.ip === undefined && match.candidate.ip !== undefined) {
-      result[preservedIndex] = { ...asset, ip: match.candidate.ip }
+    const ipMatches = ip === undefined ? undefined : byIp.get(ip)
+    const nameMatches = ip === undefined ? byName.get(name) : byNameWithoutIp.get(name)
+    const matchCount = (ipMatches?.count ?? 0) + (nameMatches?.count ?? 0)
+    if (matchCount !== 1) continue
+    const matchIndex = (ipMatches ?? nameMatches)!.onlyIndex
+    const match = incoming[matchIndex]!
+    if (asset.ip === undefined && match.ip !== undefined) {
+      result[preservedIndex] = { ...asset, ip: match.ip }
     }
-    consumed.add(match.index)
+    consumed.add(matchIndex)
   }
 
   for (const [index, asset] of incoming.entries()) {

@@ -35,7 +35,7 @@ describe('transactional inventory store', () => {
     ])
     expect(host?.incarnation).toBe('legacy:b1:1')
     expect(host?.configRevision).toBe(1)
-    expect(store.inventoryStatus('b1', 24 * 60 * 60_000).freshness).toBe('unknown')
+    expect(store.inventorySnapshot('b1', 24 * 60 * 60_000).status.freshness).toBe('unknown')
   })
 
   it('distinguishes operator-managed, observed, and discovered rows', () => {
@@ -82,12 +82,12 @@ describe('transactional inventory store', () => {
     const token = fx.store.beginInventoryRefresh('b1')!
     fx.store.commitInventory(token, [{ name: 'app', ip: '10.0.0.1' }], { complete: true })
 
-    expect(fx.store.inventoryStatus('b1', 1_000).freshness).toBe('fresh')
+    expect(fx.store.inventorySnapshot('b1', 1_000).status.freshness).toBe('fresh')
     fx.setNow(2_000)
-    expect(fx.store.inventoryStatus('b1', 1_000).freshness).toBe('stale')
+    expect(fx.store.inventorySnapshot('b1', 1_000).status.freshness).toBe('stale')
     fx.setNow(999)
-    expect(fx.store.inventoryStatus('b1', 1_000).freshness).toBe('unknown')
-    expect(fx.store.inventoryStatus('b1', 0).freshness).toBe('unknown')
+    expect(fx.store.inventorySnapshot('b1', 1_000).status.freshness).toBe('unknown')
+    expect(fx.store.inventorySnapshot('b1', 0).status.freshness).toBe('unknown')
   })
 
   it('rejects incomplete, empty, stale-generation, and changed-host commits without replacement', () => {
@@ -178,7 +178,7 @@ describe('transactional inventory store', () => {
     raw.hosts[0]!.assets?.forEach((asset) => { delete asset.provenance })
     writeFileSync(fx.path, `${JSON.stringify(raw, null, 2)}\n`)
 
-    expect(fx.store.inventoryStatus('b1', 60_000).freshness).toBe('unknown')
+    expect(fx.store.inventorySnapshot('b1', 60_000).status.freshness).toBe('unknown')
     expect(fx.store.find('b1')?.assets?.[0]?.provenance).toBe('legacy-preserved')
   })
 })

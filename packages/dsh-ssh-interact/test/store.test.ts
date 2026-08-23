@@ -10,6 +10,18 @@ describe('ConfigStore', () => {
     expect(validateAlias('3dm-bastion')).toBeUndefined()
   })
 
+  it('rejects a pre-suffixed bastion username', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-store-'))
+    const store = new ConfigStore(join(dir, 'config.json'), () => 1)
+
+    expect(() => store.upsert({
+      alias: 'b1',
+      host: 'bastion.example',
+      user: 'me@10.0.0.9',
+    })).toThrow('SSH user must not contain @')
+    expect(store.list()).toEqual([])
+  })
+
   it('upserts and lists without writing the passphrase into summarize', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
     const path = join(dir, 'dsh-ssh-interact.json')

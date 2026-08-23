@@ -28,7 +28,8 @@ describe('authorizedLoginUsername', () => {
   it('authorizes only fresh exact discovered mappings with canonical IPs', () => {
     expect(authorizedLoginUsername('me', 'APP-PRODUCTION', discovered, 'fresh')).toBe('me@10.20.32.1')
     expect(authorizedLoginUsername('me', '10.20.32.1', discovered, 'fresh')).toBe('me@10.20.32.1')
-    expect(authorizedLoginUsername('me@fixed', '10.20.32.1', discovered, 'fresh')).toBe('me@fixed')
+    expect(() => authorizedLoginUsername('me@fixed', '10.20.32.1', discovered, 'fresh'))
+      .toThrow('SSH user must not contain @')
     expect(authorizedLoginUsername('me', 'production', discovered, 'fresh')).toBe('me')
     expect(authorizedLoginUsername('me', '10.20.32.2', discovered, 'fresh')).toBe('me')
   })

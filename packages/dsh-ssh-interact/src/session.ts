@@ -10,6 +10,7 @@ import {
   type HostMenuRow,
 } from './prompt.ts'
 import { openPtySession } from './pty.ts'
+import { normalizeIpv4, searchResources } from './resource-search.ts'
 import { DEFAULT_INVENTORY_TTL_MS, expandHome, type ConfigStore } from './store.ts'
 import { authorizedLoginUsername } from './target.ts'
 import type { BastionAsset, InteractHost, SessionStatus } from './types.ts'
@@ -275,7 +276,24 @@ export class SessionHub {
 
     if (!options?.reset) {
       const existing = this.findLive(ownerId, alias)
-      if (existing?.status === 'ready') return toConnectResult(existing, true)
+      if (existing?.status === 'ready') {
+        const requestedTarget = options?.target?.trim()
+        if (
+          requestedTarget !== undefined
+          && requestedTarget !== ''
+          && !sameResourceTarget(existing.target, requestedTarget, host.assets ?? [])
+        ) {
+          return {
+            ok: false,
+            sessionId: existing.sessionId,
+            alias,
+            ...(existing.target === undefined ? {} : { target: existing.target }),
+            status: 'ready',
+            error: 'ready session target differs; call sshx_connect with reset=true',
+          }
+        }
+        return toConnectResult(existing, true)
+      }
     }
 
     if (this.locks.has(lockKey)) return fail(alias, 'alias is busy')
@@ -312,6 +330,9 @@ export class SessionHub {
         user: authorizedLoginUsername(host.user, target, host, inventory.status.freshness),
       }
       let io: SessionIo
+      let directTarget = loginHost.user === host.user
+        ? undefined
+        : loginHost.user.slice(loginHost.user.lastIndexOf('@') + 1)
       try {
         io = await this.openIo(loginHost, { ...options, kiAsked })
       } catch (error) {
@@ -320,12 +341,14 @@ export class SessionHub {
           && options?.signal?.aborted !== true
         if (!canFallback) throw error
         io = await this.openIo(host, { ...options, kiAsked })
+        directTarget = undefined
       }
       session = {
         sessionId,
         ownerId,
         alias,
         status: 'connecting',
+        ...(directTarget === undefined ? {} : { target: directTarget }),
         io,
         lastUsed: this.now(),
         readOffset: 0,
@@ -881,6 +904,27 @@ function toConnectResult(session: SessionRecord, ok: boolean): ConnectResult {
   if (session.target !== undefined) result.target = session.target
   if (session.lastError !== undefined) result.error = session.lastError
   return result
+}
+
+function sameResourceTarget(
+  connectedTarget: string | undefined,
+  requestedTarget: string,
+  assets: readonly BastionAsset[],
+): boolean {
+  if (connectedTarget === undefined) return false
+  const connected = connectedTarget.trim()
+  const requested = requestedTarget.trim()
+  if (connected.toLowerCase() === requested.toLowerCase()) return true
+
+  const connectedMatch = searchResources(assets, connected)
+  const requestedMatch = searchResources(assets, requested)
+  if (connectedMatch.state !== 'unique' || requestedMatch.state !== 'unique') return false
+  const connectedCandidate = connectedMatch.matches[0]!.candidate
+  const requestedCandidate = requestedMatch.matches[0]!.candidate
+  const connectedIp = connectedCandidate.ip === undefined ? undefined : normalizeIpv4(connectedCandidate.ip)
+  const requestedIp = requestedCandidate.ip === undefined ? undefined : normalizeIpv4(requestedCandidate.ip)
+  if (connectedIp !== undefined || requestedIp !== undefined) return connectedIp === requestedIp
+  return connectedCandidate.name.trim().toLowerCase() === requestedCandidate.name.trim().toLowerCase()
 }
 
 function isHandshakeStatus(status: SessionStatus): boolean {

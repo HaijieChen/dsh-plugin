@@ -200,6 +200,36 @@ describe('SessionHub', () => {
     expect(result.status).toBe('ready')
   })
 
+  it('fails closed before opening a PTY for a legacy pre-suffixed username', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const keyPath = join(dir, 'id')
+    const configPath = join(dir, 'cfg.json')
+    writeFileSync(keyPath, 'k')
+    writeFileSync(configPath, JSON.stringify({
+      version: 1,
+      hosts: [{
+        alias: 'b1',
+        host: 'bastion.example',
+        port: 60022,
+        user: 'me@10.20.32.1',
+        keyPath,
+        createdAt: 1,
+        updatedAt: 1,
+      }],
+    }))
+    let opens = 0
+    const hub = makeHub(queuedAsk([]), {
+      store: new ConfigStore(configPath, () => 1),
+      openIo: async () => { opens++; return scriptedIo() },
+    })
+
+    const result = await hub.connect(OWNER, 'b1', { target: '10.20.32.1' })
+
+    expect(result).toMatchObject({ ok: false, status: 'closed' })
+    expect(result.error).toContain('SSH user must not contain @')
+    expect(opens).toBe(0)
+  })
+
   it('does not direct-login from an observed mapping', async () => {
     const store = tempStore()
     store.saveAssets('b1', [{ name: 'app-test32.1', ip: '10.20.32.1' }])
@@ -738,6 +768,29 @@ describe('SessionHub', () => {
     expect(second.ok).toBe(true)
     expect(second.sessionId).toBe(first.sessionId)
     expect(ask.smsCalls).toBe(1)
+  })
+
+  it('preserves a ready PTY and requires reset when the requested target changes', async () => {
+    const ask = queuedAsk(['123456'])
+    const hub = makeHub(ask)
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+
+    const second = await hub.connect(OWNER, 'b1', { target: 'other' })
+
+    expect(second).toMatchObject({
+      ok: false,
+      sessionId: first.sessionId,
+      alias: 'b1',
+      target: 'test-enapi',
+      status: 'ready',
+    })
+    expect(second.error).toContain('reset=true')
+    expect(ask.smsCalls).toBe(1)
+    expect(hub.list(OWNER)).toContainEqual(expect.objectContaining({
+      sessionId: first.sessionId,
+      target: 'test-enapi',
+      status: 'ready',
+    }))
   })
 
   it('reset true asks SMS again', async () => {

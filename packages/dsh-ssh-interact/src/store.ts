@@ -103,6 +103,7 @@ export class ConfigStore {
   }): InteractHost {
     const invalid = validateAlias(input.alias)
     if (invalid !== undefined) throw new Error(invalid)
+    if (input.user.includes('@')) throw new Error('SSH user must not contain @')
 
     const file = this.read()
     const index = file.hosts.findIndex((entry) => entry.alias === input.alias)

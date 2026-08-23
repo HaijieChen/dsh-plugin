@@ -9,7 +9,8 @@ export function authorizedLoginUsername(
   host: InteractHost,
   freshness: InventoryStatus['freshness'],
 ): string {
-  if (user.includes('@') || target === undefined || freshness !== 'fresh') return user
+  if (user.includes('@')) throw new Error('SSH user must not contain @')
+  if (target === undefined || freshness !== 'fresh') return user
   const result = searchResources(host.assets ?? [], target, {
     key: (asset) => `${asset.ip ?? ''}\u0000${asset.name}\u0000${asset.index ?? ''}`,
   })

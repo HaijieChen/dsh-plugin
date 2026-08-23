@@ -60,7 +60,7 @@ export interface InventoryRefreshResult {
   session?: { sessionId: string; status: SessionStatus }
   inventory?: { revision: number; generation: number; committedAt: number }
   recovery: 'acknowledge-reset' | 'connect' | 'retry-refresh'
-  errorCode?: 'alias-not-found' | 'alias-busy' | 'incomplete' | 'commit-rejected' | 'persistence-failed' | 'internal-error'
+  errorCode?: 'alias-not-found' | 'alias-busy' | 'cancelled' | 'timed-out' | 'remote-closed' | 'connect-failed' | 'incomplete' | 'commit-rejected' | 'persistence-failed' | 'internal-error'
 }
 
 export interface ExecResult {
@@ -194,7 +194,7 @@ export class SessionHub {
       }
     }
 
-    const resetPerformed = ready?.status === 'ready' && options?.reset === true
+    const readySessionId = ready?.status === 'ready' ? ready.sessionId : undefined
     const connected = await this.connect(ownerId, alias, {
       discover: true,
       reset: options?.reset,
@@ -202,6 +202,9 @@ export class SessionHub {
       agent: options?.agent,
       ask: options?.ask,
     })
+    const resetPerformed = readySessionId !== undefined
+      && options?.reset === true
+      && !this.sessions.has(readySessionId)
     const session = connected.sessionId === undefined ? undefined : this.sessions.get(connected.sessionId)
     const sessionInfo = session === undefined
       ? undefined
@@ -215,7 +218,7 @@ export class SessionHub {
         resetPerformed,
         ...(sessionInfo === undefined ? {} : { session: sessionInfo }),
         recovery: 'retry-refresh',
-        errorCode: 'incomplete',
+        errorCode: classifyRefreshFailure(connected, session !== undefined, options?.signal),
       }
     }
 
@@ -925,6 +928,19 @@ function sameResourceTarget(
   const requestedIp = requestedCandidate.ip === undefined ? undefined : normalizeIpv4(requestedCandidate.ip)
   if (connectedIp !== undefined || requestedIp !== undefined) return connectedIp === requestedIp
   return connectedCandidate.name.trim().toLowerCase() === requestedCandidate.name.trim().toLowerCase()
+}
+
+function classifyRefreshFailure(
+  connected: ConnectResult,
+  sessionExists: boolean,
+  signal?: AbortSignal,
+): NonNullable<InventoryRefreshResult['errorCode']> {
+  const error = connected.error?.toLowerCase() ?? ''
+  if (signal?.aborted === true || /abort|cancel|未提供验证码/.test(error)) return 'cancelled'
+  if (/timeout|timed out/.test(error)) return 'timed-out'
+  if (/remote.*clos|clos.*remote/.test(error)) return 'remote-closed'
+  if (!sessionExists) return 'connect-failed'
+  return 'incomplete'
 }
 
 function isHandshakeStatus(status: SessionStatus): boolean {

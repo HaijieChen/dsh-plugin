@@ -719,13 +719,35 @@ describe('SessionHub', () => {
       inventoryMutated: false,
       resetPerformed: false,
       recovery: 'retry-refresh',
-      errorCode: 'incomplete',
+      errorCode: 'cancelled',
     })
     expect(JSON.stringify(result)).not.toContain('654321')
     expect(store.find('b1')?.assets).toEqual([
       { name: 'kept', ip: '10.0.0.9', provenance: 'discovered' },
     ])
     expect(store.find('b1')?.inventory?.revision).toBe(1)
+  })
+
+  it.each([
+    ['handshake timeout', 'timed-out'],
+    ['remote closed', 'remote-closed'],
+    ['permission denied', 'connect-failed'],
+  ] as const)('classifies refresh transport failure %s as %s', async (message, errorCode) => {
+    const hub = makeHub(queuedAsk([]), {
+      openIo: async () => { throw new Error(message) },
+    })
+
+    const result = await hub.refreshInventory(OWNER, 'b1')
+
+    expect(result).toMatchObject({
+      ok: false,
+      kind: 'refresh-failed',
+      inventoryMutated: false,
+      resetPerformed: false,
+      recovery: 'retry-refresh',
+      errorCode,
+    })
+    expect(JSON.stringify(result)).not.toContain(message)
   })
 
   it('SMS ask throw closes the session and empties the list', async () => {
@@ -1062,6 +1084,31 @@ describe('SessionHub', () => {
     expect(reset.error).toMatch(/private key not found/)
     expect(hub.list(OWNER)).toHaveLength(1)
     expect(hub.list(OWNER)[0]?.sessionId).toBe(first.sessionId)
+  })
+
+  it('reports resetPerformed false when acknowledged refresh preflight preserves the ready PTY', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sshx-'))
+    const keyPath = join(dir, 'id')
+    writeFileSync(keyPath, 'k')
+    const store = new ConfigStore(join(dir, 'cfg.json'), () => 1)
+    store.upsert({ alias: 'b1', host: 'bastion.example', user: 'me', keyPath })
+    const hub = makeHub(queuedAsk(['123456']), { store })
+    const first = await hub.connect(OWNER, 'b1', { target: 'test-enapi' })
+    unlinkSync(keyPath)
+
+    const refresh = await hub.refreshInventory(OWNER, 'b1', { reset: true })
+
+    expect(refresh).toMatchObject({
+      ok: false,
+      kind: 'refresh-failed',
+      inventoryMutated: false,
+      resetPerformed: false,
+      errorCode: 'connect-failed',
+    })
+    expect(hub.list(OWNER)).toContainEqual(expect.objectContaining({
+      sessionId: first.sessionId,
+      status: 'ready',
+    }))
   })
 
   it('0-row menu keeps the session; send index then exec works', async () => {

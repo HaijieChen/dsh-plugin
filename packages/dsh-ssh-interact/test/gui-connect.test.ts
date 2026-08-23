@@ -101,6 +101,75 @@ describe('GuiConnect owner isolation', () => {
     expect(JSON.stringify(result)).not.toContain('123456')
   })
 
+  it('does not expose a stale connect result while refresh is active or failed', async () => {
+    let resolveRefresh!: (result: InventoryRefreshResult) => void
+    const refreshPending = new Promise<InventoryRefreshResult>((resolve) => { resolveRefresh = resolve })
+    const hub = {
+      list() { return [] },
+      async connect(_ownerId: OwnerId, alias: string): Promise<ConnectResult> {
+        return { ok: true, alias, sessionId: 'old-session', target: 'old-target', status: 'ready' }
+      },
+      refreshInventory() { return refreshPending },
+      close() { return { ok: true, closed: 0 } },
+    } as unknown as SessionHub
+    const gui = new GuiConnect(hub)
+    await gui.connect('owner-a', 'b1', { target: 'old-target' })
+
+    const pending = gui.refreshInventory('owner-a', 'b1', { reset: true })
+
+    expect(gui.snapshot('owner-a')).toEqual({ alias: 'b1', status: 'connecting' })
+    resolveRefresh({
+      ok: false,
+      kind: 'refresh-failed',
+      alias: 'b1',
+      inventoryMutated: false,
+      resetPerformed: true,
+      recovery: 'retry-refresh',
+      errorCode: 'connect-failed',
+    })
+    await pending
+    expect(gui.snapshot('owner-a')).toEqual({ alias: 'b1', status: 'idle' })
+  })
+
+  it('excludes connect and duplicate refresh while a refresh is pending, then cleans up', async () => {
+    let resolveRefresh!: (result: InventoryRefreshResult) => void
+    const refreshPending = new Promise<InventoryRefreshResult>((resolve) => { resolveRefresh = resolve })
+    let refreshCalls = 0
+    let connectCalls = 0
+    const hub = {
+      list() { return [] },
+      async connect(_ownerId: OwnerId, alias: string): Promise<ConnectResult> {
+        connectCalls++
+        return { ok: true, alias, sessionId: `s${connectCalls}`, status: 'ready' }
+      },
+      refreshInventory() { refreshCalls++; return refreshPending },
+      close() { return { ok: true, closed: 0 } },
+    } as unknown as SessionHub
+    const gui = new GuiConnect(hub)
+
+    const pending = gui.refreshInventory('owner-a', 'b1')
+    const connect = await gui.connect('owner-a', 'b1', { target: 'app' })
+    const duplicate = await gui.refreshInventory('owner-a', 'b1')
+
+    expect(connect).toMatchObject({ ok: false, error: 'owner busy with alias b1' })
+    expect(duplicate).toMatchObject({ ok: false, errorCode: 'alias-busy' })
+    expect(refreshCalls).toBe(1)
+    expect(connectCalls).toBe(0)
+    resolveRefresh({
+      ok: false,
+      kind: 'refresh-failed',
+      alias: 'b1',
+      inventoryMutated: false,
+      resetPerformed: false,
+      recovery: 'retry-refresh',
+      errorCode: 'incomplete',
+    })
+    await pending
+
+    await expect(gui.connect('owner-a', 'b1', { target: 'app' })).resolves.toMatchObject({ ok: true })
+    expect(connectCalls).toBe(1)
+  })
+
   it('aborts a connection that has not reached an MFA prompt yet', async () => {
     let aborted = false
     const hub = {

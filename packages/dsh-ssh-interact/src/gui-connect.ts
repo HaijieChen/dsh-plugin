@@ -110,6 +110,7 @@ export class GuiConnect {
 
     const state = this.ownerState(ownerId)
     state.alias = alias
+    state.last = undefined
     state.lastRefresh = undefined
     const controller = new AbortController()
     state.controller = controller

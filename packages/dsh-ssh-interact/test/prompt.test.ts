@@ -155,6 +155,22 @@ describe('matchHostTarget', () => {
     ])
   })
 
+  it('keeps only the best tier when an exact name also has prefix matches', () => {
+    const exactAndPrefix = parseHostMenu('[1] app 10.0.0.1\n[2] app-test 10.0.0.2')
+    expect(matchHostTarget(exactAndPrefix, 'app')).toEqual([
+      { index: '1', name: 'app', ip: '10.0.0.1' },
+    ])
+  })
+
+  it('preserves same-name IP-less rows while deduplicating redraws', () => {
+    const repeated = parseHostMenu('[1] app\n[2] app\n[1] app')
+    expect(repeated).toEqual([
+      { index: '1', name: 'app' },
+      { index: '2', name: 'app' },
+    ])
+    expect(matchHostTarget(repeated, 'app')).toHaveLength(2)
+  })
+
   it('does not treat bare digits as an auto target', () => {
     expect(matchHostTarget(rows, '1')).toEqual([])
   })

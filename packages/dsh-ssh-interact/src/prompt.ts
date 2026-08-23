@@ -1,3 +1,5 @@
+import { searchResources } from './resource-search.ts'
+
 export interface HostMenuRow {
   index: string
   name: string
@@ -38,7 +40,6 @@ const MENU_LINE_RE = /^\s*\[?\s*(\d+)\s*\]?[.):、]?\s+(\S+)(?:\s+\(?(\d{1,3}(?:
 const GATESHELL_ROW_RE = /^\s*(\d+)\s*:\s+(\S+)\s+(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:\s+.*)?$/
 const GATESHELL_STATUS_RE = /(?:^|\n)([1-9]\d*)\/([1-9]\d*),\s*([a-z]+-(?:asc|desc))(?=\s|$)/i
 const CLEAR_SCREEN_RE = /\x1b\[[0-9;]*J/g
-const DIGITS_RE = /^\d+$/
 
 export function looksLikeSmsError(text: string): boolean {
   return SMS_ERROR_RE.test(text)
@@ -102,13 +103,14 @@ export function parseHostMenu(text: string): HostMenuRow[] {
   for (const line of normalizeTerminalText(text).split(/\r?\n/)) {
     const match = MENU_LINE_RE.exec(line)
     if (!match) continue
+    const index = match[1]!
     const name = match[2]!
     if (!isPlausibleHostName(name)) continue
     const ip = match[3]
-    const key = ip === undefined ? `name:${name.toLowerCase()}` : `ip:${ip}`
+    const key = ip === undefined ? `row:${index}:${name.toLowerCase()}` : `ip:${ip}`
     if (seen.has(key)) continue
     seen.add(key)
-    const row: HostMenuRow = { index: match[1]!, name }
+    const row: HostMenuRow = { index, name }
     if (ip !== undefined) row.ip = ip
     rows.push(row)
   }
@@ -124,12 +126,11 @@ export function nonEmptyLineCount(text: string): number {
 }
 
 export function matchHostTarget(rows: HostMenuRow[], target: string): HostMenuRow[] {
-  const needle = target.trim().toLowerCase()
-  if (DIGITS_RE.test(needle)) return []
-  return rows.filter((row) => {
-    if (row.name.toLowerCase().includes(needle)) return true
-    return row.ip !== undefined && row.ip.toLowerCase().includes(needle)
+  const result = searchResources(rows, target, {
+    limit: rows.length,
+    key: (row) => `${row.index}\u0000${row.name}\u0000${row.ip ?? ''}`,
   })
+  return result.matches.map((match) => match.candidate)
 }
 
 export function detectShellPrompt(text: string): boolean {

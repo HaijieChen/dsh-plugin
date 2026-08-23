@@ -28,11 +28,38 @@ describe('loginUsername', () => {
     expect(loginUsername(host.user, undefined, host)).toBe('chenhaijie')
     expect(loginUsername(host.user, 'unknown', host)).toBe('chenhaijie')
   })
+
+  it('rejects malformed or non-canonical IPv4 direct-login targets', () => {
+    expect(loginUsername('me', '999.0.0.1')).toBe('me')
+    expect(loginUsername('me', '10.020.32.1')).toBe('me')
+  })
 })
 
 describe('resolveAsset', () => {
   it('matches a unique name or ip', () => {
     expect(resolveAsset(host, 'app-test32.1')?.ip).toBe('10.20.32.1')
     expect(resolveAsset(host, '10.20.32.1')?.name).toBe('app-test32.1')
+  })
+
+  it('uses best-tier uniqueness instead of first-match order', () => {
+    const tiered: InteractHost = {
+      ...host,
+      assets: [
+        { name: 'app-test', ip: '10.0.0.2' },
+        { name: 'app', ip: '10.0.0.1' },
+      ],
+    }
+    expect(resolveAsset(tiered, 'app')?.ip).toBe('10.0.0.1')
+  })
+
+  it('does not resolve collisions across exact IP and exact name', () => {
+    const collision: InteractHost = {
+      ...host,
+      assets: [
+        { name: 'database', ip: '10.0.0.8' },
+        { name: '10.0.0.8' },
+      ],
+    }
+    expect(resolveAsset(collision, '10.0.0.8')).toBeUndefined()
   })
 })

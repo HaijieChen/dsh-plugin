@@ -1,0 +1,4 @@
+# Client-only image preprocessing before DSH's native attachment admission.
+- insert:
+    - id: image-resizer
+      name: dsh-image-resizer

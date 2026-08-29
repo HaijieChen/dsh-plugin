@@ -52,6 +52,44 @@ function withReconnectHint<T extends { ok: boolean; error?: string }>(result: T)
   return result
 }
 
+function publicConnectResult(result: {
+  ok: boolean
+  sessionId?: string
+  alias: string
+  target?: string
+  status: SessionStatus
+  error?: string
+  screen?: string
+  inventoryComplete?: boolean
+}): {
+  ok: boolean
+  sessionId?: string
+  alias: string
+  target?: string
+  status: SessionStatus
+  error?: string
+  screen?: string
+} {
+  const value: {
+    ok: boolean
+    sessionId?: string
+    alias: string
+    target?: string
+    status: SessionStatus
+    error?: string
+    screen?: string
+  } = {
+    ok: result.ok,
+    alias: result.alias,
+    status: result.status,
+  }
+  if (result.sessionId !== undefined) value.sessionId = result.sessionId
+  if (result.target !== undefined) value.target = result.target
+  if (result.error !== undefined) value.error = result.error
+  if (result.screen !== undefined) value.screen = result.screen
+  return value
+}
+
 function closeParameters(tool: ToolDefinition): ToolDefinition {
   const parameters = { ...tool.parameters, additionalProperties: false } as const
   return {
@@ -469,18 +507,18 @@ export function createTools(
       try {
         const ownerId = requireOwner(exec)
         if (gui !== undefined) {
-          return await gui.connect(ownerId, args.alias, {
+          return publicConnectResult(await gui.connect(ownerId, args.alias, {
             target,
             reset: args.reset,
             signal: exec.signal,
-          })
+          }))
         }
-        return await hub.connect(ownerId, args.alias, {
+        return publicConnectResult(await hub.connect(ownerId, args.alias, {
           target,
           reset: args.reset,
           signal: exec.signal,
           agent: exec.agent,
-        })
+        }))
       } catch (err) {
         return { ok: false, alias: args.alias, status: 'closed' as const, error: errorMessage(err) }
       }

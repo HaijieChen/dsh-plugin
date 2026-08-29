@@ -429,6 +429,23 @@ describe('createTools', () => {
     expect(hub.list('owner-a')).toEqual([])
   })
 
+  it('sshx_connect omits inventoryComplete from the public tool result', async () => {
+    const { byName, keyPath } = setup()
+    await byName.sshx_add!.execute(
+      { alias: 'b1', host: 'bastion.example', user: 'me', keyPath },
+      runCtx(),
+    )
+
+    const result = await byName.sshx_connect!.execute(
+      { alias: 'b1', target: 'missing-host' },
+      runCtx(),
+    ) as Record<string, unknown>
+
+    expect(result.ok).toBe(false)
+    expect(result.status).toBe('awaiting-host')
+    expect(result).not.toHaveProperty('inventoryComplete')
+  })
+
   it('sshx_exec whoami stdout contains root', async () => {
     const { byName, keyPath } = setup()
     await byName.sshx_add!.execute(
